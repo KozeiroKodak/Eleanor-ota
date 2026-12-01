@@ -13,3 +13,5 @@ O arquivo público [manifest.json](https://raw.githubusercontent.com/KozeiroKoda
 O app Android ainda não existe. A verificação no cliente será implementada nele; este repositório não instala APK nem firmware automaticamente.
 
 Veja [procedimento de publicação](docs/publishing.md). Não armazene chaves privadas, memórias ou dados pessoais.
+
+O workflow [Build signed OTA](.github/workflows/build-release.yml) prepara o APK a partir de Eleanor main com CI aprovado. Veja [assinatura e configuração](docs/signing.md). Não executado até configurar a chave dedicada.

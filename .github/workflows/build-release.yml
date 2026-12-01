@@ -1,0 +1,96 @@
+name: Build signed OTA
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: 'Full SHA of Eleanor main with successful Update CI'
+        required: true
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: ota-alpha-publication
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate source and CI
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          curl -fsSL https://api.github.com/repos/KozeiroKodak/Eleanor/git/ref/heads/main | python3 -c 'import json,os,sys; assert json.load(sys.stdin)["object"]["sha"] == os.environ["SOURCE_SHA"]'
+          curl -fsSL "https://api.github.com/repos/KozeiroKodak/Eleanor/actions/runs?head_sha=$SOURCE_SHA&event=push" | python3 -c 'import json,os,sys; assert any(r["name"]=="Update" and r["head_sha"]==os.environ["SOURCE_SHA"] and r["conclusion"]=="success" for r in json.load(sys.stdin)["workflow_runs"])'
+      - uses: actions/checkout@v4
+        with:
+          repository: KozeiroKodak/Eleanor
+          ref: ${{ inputs.source_sha }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
+      - run: bash source/scripts/fetch-llama.sh
+      - name: Build unsigned APK
+        working-directory: source/android
+        run: gradle --no-daemon :app:assembleRelease
+      - name: Sign with persistent release key
+        env:
+          SIGNING_KEY_B64: ${{ secrets.ELEANOR_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ELEANOR_KEYSTORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.ELEANOR_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ vars.ELEANOR_KEY_ALIAS }}
+          APK_CERT_SHA256: ${{ vars.APK_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          : "${SIGNING_KEY_B64:?Configure ELEANOR_KEYSTORE_B64}"
+          : "${KS_PASS:?Configure ELEANOR_KEYSTORE_PASSWORD}"
+          : "${KEY_PASS:?Configure ELEANOR_KEY_PASSWORD}"
+          : "${KEY_ALIAS:?Configure ELEANOR_KEY_ALIAS}"
+          : "${APK_CERT_SHA256:?Configure APK_CERT_SHA256}"
+          umask 077
+          ks="$(mktemp)"
+          trap 'rm -f "$ks"' EXIT
+          printf '%s' "$SIGNING_KEY_B64" | base64 -d > "$ks"
+          mkdir -p dist
+          bt="$ANDROID_HOME/build-tools/34.0.0"
+          "$bt/zipalign" -f 4 source/android/app/build/outputs/apk/release/app-release-unsigned.apk dist/aligned.apk
+          "$bt/apksigner" sign --ks "$ks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KS_PASS --key-pass env:KEY_PASS --out dist/eleanor.apk dist/aligned.apk
+          rm -f dist/aligned.apk
+          version="$("$bt/aapt" dump badging dist/eleanor.apk | sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p")"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9][a-zA-Z0-9.-]*)?$ ]]
+          echo "RELEASE_TAG=v$version" >> "$GITHUB_ENV"
+      - name: Verify APK and prepare manifest
+        env:
+          APK_CERT_SHA256: ${{ vars.APK_CERT_SHA256 }}
+        run: |
+          python3 scripts/promote.py
+          python3 scripts/manifest.py manifest.json
+          python3 -m unittest discover -s tests -v
+      - name: Publish to OTA channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Tag already exists. Use Publish OTA to recover a verified existing release; do not overwrite."
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" dist/eleanor.apk --draft --prerelease --title "Eleanor $RELEASE_TAG" --notes "Source: $SOURCE_SHA. Local Gemma laboratory; release signing verified."
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest.json
+          git commit -m "ota: publish $RELEASE_TAG"
+          git push origin HEAD:main
