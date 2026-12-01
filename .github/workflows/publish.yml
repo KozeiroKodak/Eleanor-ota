@@ -1,0 +1,53 @@
+name: Publish OTA
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Draft prerelease tag (v<versionName>)'
+        required: true
+        type: string
+      source_sha:
+        description: 'Full Eleanor source commit SHA'
+        required: true
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: ota-alpha-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      APK_CERT_SHA256: ${{ vars.APK_CERT_SHA256 }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify source and release metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9][a-zA-Z0-9.-]*)?$ ]]
+          [[ "$(gh api "repos/KozeiroKodak/Eleanor/commits/$SOURCE_SHA" --jq .sha)" == "$SOURCE_SHA" ]]
+          gh release view "$RELEASE_TAG" --json isPrerelease,assets > /tmp/release.json
+          python3 -c 'import json; x=json.load(open("/tmp/release.json")); assert x["isPrerelease"] and sum(a["name"]=="eleanor.apk" for a in x["assets"])==1'
+          gh release download "$RELEASE_TAG" --pattern eleanor.apk --dir dist
+      - name: Verify signed APK and prepare manifest
+        run: |
+          python3 scripts/promote.py
+          python3 scripts/manifest.py manifest.json
+          python3 -m unittest discover -s tests -v
+      - name: Publish release then manifest
+        run: |
+          set -euo pipefail
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest.json
+          git commit -m "ota: publish $RELEASE_TAG"
+          git push origin HEAD:main
