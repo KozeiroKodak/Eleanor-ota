@@ -5,6 +5,7 @@ import re
 import subprocess
 from pathlib import Path
 from manifest import BASE, PACKAGE, HEX, SHA, VERSION, promote, require
+from apk_cert import verify_certificate_output
 
 tag = os.environ["RELEASE_TAG"]
 source = os.environ["SOURCE_SHA"]
@@ -14,16 +15,15 @@ require(SHA.fullmatch(source), "invalid source SHA")
 require(HEX.fullmatch(cert), "configure APK_CERT_SHA256 before publishing")
 apk = Path("dist/eleanor.apk")
 require(apk.is_file(), "APK missing")
-tools = Path(os.environ["ANDROID_HOME"]) / "build-tools"
-candidates = [p for p in tools.iterdir() if (p / "apksigner").is_file() and (p / "aapt").is_file() and (p / "zipalign").is_file()]
-require(bool(candidates), "Android build tools unavailable")
-bt = max(candidates, key=lambda p: tuple(int(n) for n in re.findall(r"\d+", p.name)))
+bt = Path(os.environ["ANDROID_HOME"]) / "build-tools" / "35.0.0"
+require(all((bt / t).is_file() for t in ("apksigner", "aapt", "zipalign")), "Android build-tools 35.0.0 unavailable")
 def run(*args):
     return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT)
 run(str(bt / "zipalign"), "-c", "-P", "16", "4", str(apk))
 signed = run(str(bt / "apksigner"), "verify", "--print-certs", str(apk))
-certs = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]+)", signed)
-require(len(certs) == 1 and certs[0].lower() == cert, "wrong APK signing certificate")
+print("APK verification tool:", bt / "apksigner")
+actual = verify_certificate_output(signed, cert)
+print("Verified APK certificate SHA-256:", actual)
 badging = run(str(bt / "aapt"), "dump", "badging", str(apk))
 match = re.search(r"^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", badging, re.M)
 require(match is not None, "cannot read APK metadata")

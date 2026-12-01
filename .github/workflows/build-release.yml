@@ -90,13 +90,17 @@ jobs:
           ks="$(mktemp)"
           trap 'rm -f "$ks"' EXIT
           printf '%s' "$SIGNING_KEY_B64" | base64 -d > "$ks"
+          actual="$(keytool -exportcert -keystore "$ks" -alias "$KEY_ALIAS" -storepass:env KS_PASS | openssl dgst -sha256 -r | cut -d' ' -f1)"
+          [[ "$actual" == "${APK_CERT_SHA256,,}" ]] || { echo "Keystore certificate mismatch: expected $APK_CERT_SHA256, actual $actual"; exit 1; }
+          echo "Keystore certificate verified: $actual"
           mkdir -p dist
           bt="$ANDROID_HOME/build-tools/35.0.0"
           "$bt/zipalign" -P 16 -f 4 source/android/app/build/outputs/apk/release/app-release-unsigned.apk dist/aligned.apk
-          "$bt/apksigner" sign --ks "$ks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KS_PASS --key-pass env:KEY_PASS --out dist/eleanor.apk dist/aligned.apk
+          "$bt/apksigner" sign --v4-signing-enabled false --ks "$ks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KS_PASS --key-pass env:KEY_PASS --out dist/eleanor.apk dist/aligned.apk
           rm -f dist/aligned.apk
           "$bt/zipalign" -c -P 16 4 dist/eleanor.apk
           python3 source/scripts/verify-apk.py dist/eleanor.apk
+          "$bt/apksigner" verify --verbose --print-certs dist/eleanor.apk
           version="$("$bt/aapt" dump badging dist/eleanor.apk | sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p")"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9][a-zA-Z0-9.-]*)?$ ]]
           echo "RELEASE_TAG=v$version" >> "$GITHUB_ENV"
