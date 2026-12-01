@@ -37,6 +37,12 @@ jobs:
           gh release view "$RELEASE_TAG" --json isPrerelease,assets > /tmp/release.json
           python3 -c 'import json; x=json.load(open("/tmp/release.json")); assert x["isPrerelease"] and sum(a["name"]=="eleanor.apk" for a in x["assets"])==1'
           gh release download "$RELEASE_TAG" --pattern eleanor.apk --dir dist
+      - name: Provision compatible verification tools
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdk"
+          "$sdk" 'build-tools;35.0.0'
       - name: Verify signed APK and prepare manifest
         run: |
           python3 scripts/promote.py

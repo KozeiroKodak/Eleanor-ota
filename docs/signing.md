@@ -24,3 +24,6 @@ gh variable set ELEANOR_KEY_ALIAS -R KozeiroKodak/Eleanor-ota --body eleanor
 O último fingerprint deve ser cadastrado separadamente. Em PKCS12, a senha da chave normalmente é a mesma do keystore. Digitar senhas apenas no prompt local. A chave precisa persistir para todas as atualizações.
 
 Quando CI passar no SHA exato de main, disparar Build signed OTA manualmente com source_sha. Conferir o manifesto após o pipeline. Se ocorrer falha entre publicação e atualização do manifesto, usar Publish OTA para recuperar a release existente sem alterar seu APK.
+
+## Termux (configuração única)
+Com GitHub CLI autenticado, OpenSSL e keytool disponíveis, execute localmente `scripts/setup-signing.sh` após revisar o conteúdo. Gera uma chave dedicada e cadastra secrets sem expor senhas na conversa. Se já existir certificado diferente, o script recusa substituição. A versão de laboratório anterior foi assinada com chave de desenvolvimento; se a chave original não estiver disponível, uma instalação inicial com chave definitiva será necessária antes de aceitar novas OTAs. Não desinstale sem salvar seus arquivos e dados. O novo canal exige minSdk 29, as quatro ABIs e alinhamento ZIP de 16 KiB.

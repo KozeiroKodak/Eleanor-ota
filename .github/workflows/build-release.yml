@@ -20,6 +20,16 @@ jobs:
       SOURCE_SHA: ${{ inputs.source_sha }}
     steps:
       - uses: actions/checkout@v4
+      - name: Check signing configuration before expensive build
+        env:
+          KS: ${{ secrets.ELEANOR_KEYSTORE_B64 }}
+          KP: ${{ secrets.ELEANOR_KEYSTORE_PASSWORD }}
+          KEY: ${{ secrets.ELEANOR_KEY_PASSWORD }}
+          ALIAS: ${{ vars.ELEANOR_KEY_ALIAS }}
+          CERT: ${{ vars.APK_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          test -n "$KS" && test -n "$KP" && test -n "$KEY" && test -n "$ALIAS" && [[ "$CERT" =~ ^[a-fA-F0-9]{64}$ ]] || { echo "Configure persistent Eleanor signing key first"; exit 1; }
       - name: Validate source and CI
         run: |
           set -euo pipefail
@@ -43,7 +53,7 @@ jobs:
           set -euo pipefail
           sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
           test -x "$sdk"
-          "$sdk" 'platforms;android-34' 'build-tools;34.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
+          "$sdk" 'platforms;android-34' 'build-tools;35.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
       - run: bash source/scripts/fetch-llama.sh
       - name: Build unsigned APK
         working-directory: source/android
@@ -67,10 +77,12 @@ jobs:
           trap 'rm -f "$ks"' EXIT
           printf '%s' "$SIGNING_KEY_B64" | base64 -d > "$ks"
           mkdir -p dist
-          bt="$ANDROID_HOME/build-tools/34.0.0"
-          "$bt/zipalign" -f 4 source/android/app/build/outputs/apk/release/app-release-unsigned.apk dist/aligned.apk
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/zipalign" -P 16 -f 4 source/android/app/build/outputs/apk/release/app-release-unsigned.apk dist/aligned.apk
           "$bt/apksigner" sign --ks "$ks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KS_PASS --key-pass env:KEY_PASS --out dist/eleanor.apk dist/aligned.apk
           rm -f dist/aligned.apk
+          "$bt/zipalign" -c -P 16 4 dist/eleanor.apk
+          python3 source/scripts/verify-apk.py dist/eleanor.apk
           version="$("$bt/aapt" dump badging dist/eleanor.apk | sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p")"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9][a-zA-Z0-9.-]*)?$ ]]
           echo "RELEASE_TAG=v$version" >> "$GITHUB_ENV"

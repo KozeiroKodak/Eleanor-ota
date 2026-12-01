@@ -15,11 +15,12 @@ require(HEX.fullmatch(cert), "configure APK_CERT_SHA256 before publishing")
 apk = Path("dist/eleanor.apk")
 require(apk.is_file(), "APK missing")
 tools = Path(os.environ["ANDROID_HOME"]) / "build-tools"
-candidates = [p for p in tools.iterdir() if (p / "apksigner").is_file() and (p / "aapt").is_file()]
+candidates = [p for p in tools.iterdir() if (p / "apksigner").is_file() and (p / "aapt").is_file() and (p / "zipalign").is_file()]
 require(bool(candidates), "Android build tools unavailable")
 bt = max(candidates, key=lambda p: tuple(int(n) for n in re.findall(r"\d+", p.name)))
 def run(*args):
     return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT)
+run(str(bt / "zipalign"), "-c", "-P", "16", "4", str(apk))
 signed = run(str(bt / "apksigner"), "verify", "--print-certs", str(apk))
 certs = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]+)", signed)
 require(len(certs) == 1 and certs[0].lower() == cert, "wrong APK signing certificate")
@@ -28,6 +29,8 @@ match = re.search(r"^package: name='([^']+)' versionCode='(\d+)' versionName='([
 require(match is not None, "cannot read APK metadata")
 package, code, version = match.groups()
 require(package == PACKAGE and "v" + version == tag, "APK package or version mismatch")
+require("sdkVersion:'29'" in badging, "APK minSdk must be Android 10 (29)")
+require(all("'"+abi+"'" in badging for abi in ("arm64-v8a","armeabi-v7a","x86_64","x86")), "missing supported ABI")
 with apk.open("rb") as f:
     digest = hashlib.file_digest(f, "sha256").hexdigest()
 release = {"version_name": version, "version_code": int(code), "source_sha": source,
