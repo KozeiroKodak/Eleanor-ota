@@ -1,5 +1,8 @@
 name: Build signed OTA
 on:
+  push:
+    branches: [main]
+    paths: [release-request.json]
   workflow_dispatch:
     inputs:
       source_sha:
@@ -20,6 +23,17 @@ jobs:
       SOURCE_SHA: ${{ inputs.source_sha }}
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve explicit release request
+        id: request
+        run: |
+          set -euo pipefail
+          sha="$SOURCE_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            sha="$(python3 -c 'import json; print(json.load(open("release-request.json"))["source_sha"])')"
+          fi
+          [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+          echo "SOURCE_SHA=$sha" >> "$GITHUB_ENV"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - name: Check signing configuration before expensive build
         env:
           KS: ${{ secrets.ELEANOR_KEYSTORE_B64 }}
@@ -39,7 +53,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: KozeiroKodak/Eleanor
-          ref: ${{ inputs.source_sha }}
+          ref: ${{ steps.request.outputs.sha }}
           path: source
           persist-credentials: false
       - uses: actions/setup-java@v4
