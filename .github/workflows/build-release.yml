@@ -137,6 +137,9 @@ jobs:
           curl --fail --location --retry 3 'https://huggingface.co/bartowski/google_gemma-3-270m-it-GGUF/resolve/main/google_gemma-3-270m-it-Q4_K_M.gguf' -o /tmp/gemma.gguf
           echo 'c866c9f113f2e9aa2225c5997ede437392b8fa844ba5db9e4c77e315ffe20800  /tmp/gemma.gguf' | sha256sum -c -
           /tmp/eleanor-build/eleanor_smoke /tmp/gemma.gguf
+          if [[ -f scripts/smoke-qwen.sh ]]; then
+            bash scripts/smoke-qwen.sh /tmp/eleanor-build/eleanor_smoke
+          fi
       - name: Test lint and build unsigned APK once
         if: steps.plan.outputs.core == 'true' && steps.reuse.outputs.existing != 'true'
         working-directory: source/android
