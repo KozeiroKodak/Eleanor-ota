@@ -26,3 +26,9 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(plan(self.old,"0.1.5-alpha",6,["scripts/validate-modules.py","tests/test_modular_content.py"],self.content,self.content,self.v),(False,False))
     def test_mixed_change_cannot_skip_core(self):
         with self.assertRaises(ValueError):plan(self.old,"0.1.5-alpha",6,["modules/content.json","android/app/src/main/java/UiRenderer.java"],self.content,self.previous,self.v)
+
+    def test_backend_does_not_force_apk(self):
+        self.assertEqual(plan(self.old,"0.1.5-alpha",6,["supabase/functions/gemini-chat/index.ts","supabase/config.toml"],self.content,self.content,self.v),(False,False))
+        self.assertEqual(plan(self.old,"0.1.5-alpha",6,["supabase/functions/gemini-chat/routing.ts","modules/content.json"],self.content,self.previous,self.v),(False,True))
+    def test_backend_cannot_mask_native_change(self):
+        with self.assertRaises(ValueError):plan(self.old,"0.1.5-alpha",6,["supabase/functions/gemini-chat/index.ts","android/app/src/main/java/Core.java"],self.content,self.content,self.v)

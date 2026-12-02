@@ -4,6 +4,8 @@ from pathlib import Path
 from manifest import validate, require
 def core_path(p):
     if p in ("modules/content.json","scripts/validate-modules.py") or p.startswith(("docs/","tests/",".github/","android/app/src/test/")) or p.endswith(".md"): return False
+    # Server source is deployed independently; Android build has no dependency on it.
+    if p.startswith("supabase/functions/") or p == "supabase/config.toml": return False
     return True
 def plan(old,version,code,changed,content,previous,validator):
     validate(old);validator["validate"](content)
