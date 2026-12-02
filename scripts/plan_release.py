@@ -3,7 +3,7 @@ import base64, json, re, runpy, subprocess
 from pathlib import Path
 from manifest import validate, require
 def core_path(p):
-    if p=="modules/content.json" or p.startswith(("docs/","tests/",".github/","android/app/src/test/")) or p.endswith(".md"): return False
+    if p in ("modules/content.json","scripts/validate-modules.py") or p.startswith(("docs/","tests/",".github/","android/app/src/test/")) or p.endswith(".md"): return False
     return True
 def plan(old,version,code,changed,content,previous,validator):
     validate(old);validator["validate"](content)
@@ -24,6 +24,7 @@ def main():
     code=int(re.search(r"(?m)^\s*versionCode\s+(\d+)",g).group(1))
     version=re.search(r"""(?m)^\s*versionName\s+['"]([^'"]+)""",g).group(1)
     old_sha=old["latest"]["source_sha"]
+    subprocess.run(["git","-C",str(source),"merge-base","--is-ancestor",old_sha,"HEAD"],check=True)
     changed=subprocess.check_output(["git","-C",str(source),"diff","--name-only",old_sha,"HEAD"],text=True).splitlines()
     data=json.loads((source/"modules/content.json").read_text())
     signed=Path("modules/signed.json");prev=json.loads(base64.b64decode(json.loads(signed.read_text())["payload"],validate=True)) if signed.exists() else None

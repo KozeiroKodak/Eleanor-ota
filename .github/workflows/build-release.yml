@@ -26,6 +26,8 @@ jobs:
       SOURCE_SHA: ${{ inputs.source_sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - name: Resolve explicit release request
         id: request
         run: |
@@ -127,23 +129,59 @@ jobs:
           fi
       - if: steps.plan.outputs.core == 'true' && steps.reuse.outputs.existing != 'true'
         run: bash source/scripts/fetch-llama.sh
+      - name: Restore compiler objects
+        if: steps.plan.outputs.core == 'true' && steps.reuse.outputs.existing != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: eleanor-ccache-v1-${{ runner.os }}-ndk28-${{ steps.request.outputs.sha }}
+          restore-keys: |
+            eleanor-ccache-v1-${{ runner.os }}-ndk28-
+      - name: Configure compiler cache
+        if: steps.plan.outputs.core == 'true' && steps.reuse.outputs.existing != 'true'
+        run: |
+          set -euo pipefail
+          echo "ELEANOR_SMOKE_MODELS=$RUNNER_TEMP/eleanor-models" >> "$GITHUB_ENV"
+          if ! command -v ccache >/dev/null; then (sudo apt-get update -qq && sudo apt-get install -y -qq ccache) || true; fi
+          if command -v ccache >/dev/null && ccache --set-config=max_size=1500M && ccache --set-config=compiler_check=content && ccache -z; then
+            echo 'ELEANOR_CCACHE=1' >> "$GITHUB_ENV"
+          else
+            echo '::warning::Compiler cache unavailable; building normally'
+          fi
+      - name: Restore verified model downloads
+        if: steps.plan.outputs.core == 'true' && steps.reuse.outputs.existing != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/eleanor-models
+          key: eleanor-smoke-models-v1-${{ hashFiles('source/brain/models.json') }}
       - name: Validate native inference once
         if: steps.plan.outputs.core == 'true' && steps.reuse.outputs.existing != 'true'
         working-directory: source
         run: |
           set -euo pipefail
-          cmake -S brain/native -B /tmp/eleanor-build -DLLAMA_SOURCE_DIR="$PWD/vendor/llama.cpp" -DCMAKE_BUILD_TYPE=Release
+          launcher=()
+          if [[ "${ELEANOR_CCACHE:-}" == 1 ]]; then launcher=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache); fi
+          cmake -S brain/native -B /tmp/eleanor-build -DLLAMA_SOURCE_DIR="$PWD/vendor/llama.cpp" -DCMAKE_BUILD_TYPE=Release "${launcher[@]}"
           cmake --build /tmp/eleanor-build -j 4 --target eleanor_smoke
-          curl --fail --location --retry 3 'https://huggingface.co/bartowski/google_gemma-3-270m-it-GGUF/resolve/main/google_gemma-3-270m-it-Q4_K_M.gguf' -o /tmp/gemma.gguf
-          echo 'c866c9f113f2e9aa2225c5997ede437392b8fa844ba5db9e4c77e315ffe20800  /tmp/gemma.gguf' | sha256sum -c -
-          /tmp/eleanor-build/eleanor_smoke /tmp/gemma.gguf
+          mkdir -p "$ELEANOR_SMOKE_MODELS"
+          gemma="$ELEANOR_SMOKE_MODELS/gemma-q4.gguf"
+          expected=c866c9f113f2e9aa2225c5997ede437392b8fa844ba5db9e4c77e315ffe20800
+          if ! [[ -f "$gemma" ]] || ! echo "$expected  $gemma" | sha256sum -c -; then
+            curl --fail --location --retry 3 'https://huggingface.co/bartowski/google_gemma-3-270m-it-GGUF/resolve/main/google_gemma-3-270m-it-Q4_K_M.gguf' -o "$gemma.part"
+            echo "$expected  $gemma.part" | sha256sum -c -
+            mv "$gemma.part" "$gemma"
+          fi
+          /tmp/eleanor-build/eleanor_smoke "$gemma"
           if [[ -f scripts/smoke-qwen.sh ]]; then
             bash scripts/smoke-qwen.sh /tmp/eleanor-build/eleanor_smoke
           fi
       - name: Test lint and build unsigned APK once
         if: steps.plan.outputs.core == 'true' && steps.reuse.outputs.existing != 'true'
         working-directory: source/android
-        run: gradle --no-daemon :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
+        run: gradle --no-daemon --build-cache :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
+      - name: Compiler cache statistics
+        if: always() && steps.plan.outputs.core == 'true' && steps.reuse.outputs.existing != 'true'
+        run: if command -v ccache >/dev/null; then ccache -s; fi
       - name: Sign with persistent release key
         if: steps.plan.outputs.core == 'true' && steps.reuse.outputs.existing != 'true'
         env:
