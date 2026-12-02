@@ -18,7 +18,7 @@ jobs:
   build:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       SOURCE_SHA: ${{ inputs.source_sha }}
     steps:
@@ -45,11 +45,24 @@ jobs:
           set -euo pipefail
           test -n "$KS" && test -n "$KP" && test -n "$KEY" && test -n "$ALIAS" && [[ "$CERT" =~ ^[a-fA-F0-9]{64}$ ]] || { echo "Configure persistent Eleanor signing key first"; exit 1; }
       - name: Validate source and CI
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
           curl -fsSL https://api.github.com/repos/KozeiroKodak/Eleanor/git/ref/heads/main | python3 -c 'import json,os,sys; assert json.load(sys.stdin)["object"]["sha"] == os.environ["SOURCE_SHA"]'
-          curl -fsSL "https://api.github.com/repos/KozeiroKodak/Eleanor/actions/runs?head_sha=$SOURCE_SHA&event=push" | python3 -c 'import json,os,sys; assert any(r["name"]=="Update" and r["head_sha"]==os.environ["SOURCE_SHA"] and r["conclusion"]=="success" for r in json.load(sys.stdin)["workflow_runs"])'
+          # A release request may arrive immediately after merge. Only build after
+          # the exact main push has passed all CI checks.
+          for attempt in $(seq 1 40); do
+            result="$(curl -fsSL --retry 3 "https://api.github.com/repos/KozeiroKodak/Eleanor/actions/runs?head_sha=$SOURCE_SHA&event=push" | python3 -c 'import json,os,sys; runs=[r for r in json.load(sys.stdin)["workflow_runs"] if r["name"]=="Update" and r["head_sha"]==os.environ["SOURCE_SHA"]]; print((runs[0]["conclusion"] or "pending") if runs else "pending")')"
+            echo "Source CI: $result"
+            case "$result" in
+              success) exit 0 ;;
+              pending) sleep 20 ;;
+              *) echo "Source CI did not pass"; exit 1 ;;
+            esac
+          done
+          echo "Source CI did not complete within the release gate"; exit 1
       - uses: actions/checkout@v4
         with:
           repository: KozeiroKodak/Eleanor
@@ -116,6 +129,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          curl -fsSL https://api.github.com/repos/KozeiroKodak/Eleanor/git/ref/heads/main | python3 -c 'import json,os,sys; assert json.load(sys.stdin)["object"]["sha"] == os.environ["SOURCE_SHA"]'
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             echo "Tag already exists. Use Publish OTA to recover a verified existing release; do not overwrite."
             exit 1
