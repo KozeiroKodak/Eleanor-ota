@@ -265,3 +265,39 @@ jobs:
           git diff --cached --quiet && exit 0
           git commit -m "ota: publish validated core/content from ${SOURCE_SHA:0:12}"
           git push origin HEAD:main
+
+      - name: Set up Deno for post-publication checks
+        if: steps.plan.outcome == 'success' && hashFiles('source/supabase/functions/gemini-chat/multi_research_test.ts') != ''
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Post-publication research regression (no APK or credentials)
+        if: steps.plan.outcome == 'success' && hashFiles('source/supabase/functions/gemini-chat/multi_research_test.ts') != ''
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -v
+          python3 scripts/validate-modules.py modules/content.json
+          deno check supabase/functions/gemini-chat/index.ts
+          deno test supabase/functions/gemini-chat/*_test.ts
+      - name: Post-publication public search availability (one-time, no credentials)
+        if: steps.plan.outputs.core == 'true' && hashFiles('source/supabase/functions/gemini-chat/multi_research_test.ts') != ''
+        continue-on-error: true
+        working-directory: source
+        run: |
+          set -euo pipefail
+          if ! grep -q 'versionCode 23' android/app/build.gradle; then exit 0; fi
+          cat > .eleanor-live-probe.ts <<'TS'
+          import {youSearch,readBounded} from "./supabase/functions/gemini-chat/web_providers.ts";
+          import {tavilySearch} from "./supabase/functions/gemini-chat/auxiliary.ts";
+          const q="FastAPI official response_model documentation";
+          const read=async(r:Response,max:number)=>JSON.parse(await readBounded(r,max));
+          let passed=0;
+          for(const [name,call] of [["You.com MCP",()=>youSearch(q,12000)],["Tavily keyless",()=>tavilySearch(q,10000,read)]] as const){
+            try{const hits=await call();const official=hits.some(x=>new URL(x.url).hostname==="fastapi.tiangolo.com");console.log(JSON.stringify({provider:name,results:hits.length,official}));if(official)passed++;}
+            catch(e){console.log(JSON.stringify({provider:name,error:e instanceof Error?e.message.slice(0,120):"unknown"}));}
+          }
+          if(!passed)throw Error("No live provider retrieved official documentation");
+          TS
+          trap 'rm -f .eleanor-live-probe.ts' EXIT
+          deno run --allow-net=api.you.com,api.tavily.com .eleanor-live-probe.ts
