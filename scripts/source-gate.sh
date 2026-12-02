@@ -23,21 +23,34 @@ case "${1:-}" in
     tmp="$(mktemp)"
     trap 'rm -f "$tmp"' EXIT
     args=(--fail --silent --show-error --connect-timeout 10 --max-time 30 --retry 2 --retry-delay 2 --header 'Accept: application/vnd.github+json' --header 'X-GitHub-Api-Version: 2022-11-28' --output "$tmp")
-    # The OTA repository token may have cross-repository restrictions.
-    # Only fall back to the public API if the authenticated request fails.
-    if [[ -n "${GH_TOKEN:-}" ]] && curl "${args[@]}" --header "Authorization: Bearer $GH_TOKEN" "$url"; then
-      :
-    else
-      echo 'Authenticated CI query unavailable; trying public endpoint' >&2
-      curl "${args[@]}" "$url" || { echo 'Cannot verify source CI; refusing publication' >&2; exit 1; }
-    fi
-    python3 - "$tmp" "$sha" <<'PY'
+    query_ci() {
+      if [[ -n "${GH_TOKEN:-}" ]] && curl "${args[@]}" --header "Authorization: Bearer $GH_TOKEN" "$1"; then
+        :
+      else
+        echo 'Authenticated CI query unavailable; trying public endpoint' >&2
+        curl "${args[@]}" "$1" || { echo 'Cannot verify source CI; refusing publication' >&2; return 1; }
+      fi
+    }
+    select_ci() {
+      python3 - "$tmp" "$sha" <<'PY'
 import json,sys
 with open(sys.argv[1]) as f:
     data=json.load(f)
-runs=[r for r in data["workflow_runs"] if r["name"]=="Update" and r["head_sha"]==sys.argv[2] and r["event"]=="push" and r["head_branch"]=="main"]
-print((runs[0]["conclusion"] or "pending") if runs else "pending")
+runs=[r for r in data["workflow_runs"] if r["name"]=="Update" and r.get("path","").split("@",1)[0]==".github/workflows/update.yml" and r["head_sha"]==sys.argv[2] and r["event"]=="push" and r["head_branch"]=="main"]
+runs.sort(key=lambda r:(r.get("run_number",0),r.get("run_attempt",0),r.get("id",0)),reverse=True)
+print((runs[0]["conclusion"] or "pending") if runs and runs[0]["status"]=="completed" else ("pending" if runs else "not_found"))
 PY
+    }
+    query_ci "$url"
+    result="$(select_ci)"
+    # The filtered GitHub endpoint can return an empty list even when the
+    # exact push run exists. Fall back to recent runs, retaining all checks.
+    if [[ "$result" == not_found ]]; then
+      query_ci 'https://api.github.com/repos/KozeiroKodak/Eleanor/actions/runs?per_page=100'
+      result="$(select_ci)"
+    fi
+    [[ "$result" != not_found ]] || result=pending
+    printf '%s\n' "$result"
     ;;
   *) echo 'Usage: source-gate.sh head|verify SHA|ci SHA' >&2; exit 2 ;;
 esac
