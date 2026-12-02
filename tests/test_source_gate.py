@@ -8,18 +8,19 @@ class SourceGateTest(unittest.TestCase):
         self.bin=pathlib.Path(self.tmp.name)
         self.env=dict(os.environ,PATH=str(self.bin)+os.pathsep+os.environ["PATH"],GH_TOKEN="fake-token")
         self.mock("git",'printf "%s\\trefs/heads/main\\n" "'+SHA+'"')
-        self.mock("curl",'''out=""; auth=0
+        self.mock("curl",'''out=""; auth=0; url=""
 while [ "$#" -gt 0 ]; do
  case "$1" in
  --output) out="$2"; shift 2;;
  --header) case "$2" in Authorization:*) auth=1;; esac; shift 2;;
+ https://*) url="$1"; shift;;
  *) shift;;
  esac
 done
 if [ "${FAIL_ALL:-0}" = 1 ] || { [ "${FAIL_AUTH:-0}" = 1 ] && [ "$auth" = 1 ]; }; then exit 22; fi
-printf '%s' "${MOCK_BODY}" > "$out"'''.replace("\\$","$"))
+case "$url" in *head_sha=*) printf '%s' "${FILTERED_BODY:-$MOCK_BODY}" > "$out";; *) printf '%s' "$MOCK_BODY" > "$out";; esac'''.replace("\\$","$"))
         import json
-        self.env["MOCK_BODY"]=json.dumps({"workflow_runs":[{"name":"Update","head_sha":SHA,"event":"push","head_branch":"main","conclusion":"success"}]})
+        self.env["MOCK_BODY"]=json.dumps({"workflow_runs":[{"name":"Update","head_sha":SHA,"event":"push","head_branch":"main","conclusion":"success","status":"completed","path":".github/workflows/update.yml","run_number":1,"run_attempt":1}]})
     def mock(self,name,body):
         p=self.bin/name;p.write_text("#!/bin/sh\n"+body+"\n");p.chmod(0o755)
     def run_gate(self,*args):
@@ -38,3 +39,40 @@ printf '%s' "${MOCK_BODY}" > "$out"'''.replace("\\$","$"))
         self.assertNotEqual(r.returncode,0);self.assertEqual(r.stdout,"")
     def test_wrong_commit_pending(self):
         self.assertEqual(self.run_gate("ci","b"*40).stdout.strip(),"pending")
+
+    def test_empty_filtered_list_recovers_exact_run(self):
+        self.env["FILTERED_BODY"]='{"workflow_runs":[]}'
+        self.assertEqual(self.run_gate("ci",SHA).stdout.strip(),"success")
+    def test_fallback_does_not_accept_wrong_commit(self):
+        self.env["FILTERED_BODY"]='{"workflow_runs":[]}'
+        self.assertEqual(self.run_gate("ci","b"*40).stdout.strip(),"pending")
+    def test_rejects_wrong_workflow(self):
+        import json
+        data=json.loads(self.env["MOCK_BODY"])
+        data["workflow_runs"][0]["path"]=".github/workflows/other.yml"
+        self.env["MOCK_BODY"]=json.dumps(data)
+        self.assertEqual(self.run_gate("ci",SHA).stdout.strip(),"pending")
+    def test_rejects_non_push(self):
+        import json
+        data=json.loads(self.env["MOCK_BODY"])
+        data["workflow_runs"][0]["event"]="pull_request"
+        self.env["MOCK_BODY"]=json.dumps(data)
+        self.assertEqual(self.run_gate("ci",SHA).stdout.strip(),"pending")
+    def test_rejects_non_main(self):
+        import json
+        data=json.loads(self.env["MOCK_BODY"])
+        data["workflow_runs"][0]["head_branch"]="feature"
+        self.env["MOCK_BODY"]=json.dumps(data)
+        self.assertEqual(self.run_gate("ci",SHA).stdout.strip(),"pending")
+    def test_latest_failed_attempt_blocks(self):
+        import json
+        data=json.loads(self.env["MOCK_BODY"])
+        data["workflow_runs"].append(dict(data["workflow_runs"][0],run_attempt=2,conclusion="failure"))
+        self.env["MOCK_BODY"]=json.dumps(data)
+        self.assertEqual(self.run_gate("ci",SHA).stdout.strip(),"failure")
+    def test_in_progress_not_approved(self):
+        import json
+        data=json.loads(self.env["MOCK_BODY"])
+        data["workflow_runs"][0]["status"]="in_progress"
+        self.env["MOCK_BODY"]=json.dumps(data)
+        self.assertEqual(self.run_gate("ci",SHA).stdout.strip(),"pending")
