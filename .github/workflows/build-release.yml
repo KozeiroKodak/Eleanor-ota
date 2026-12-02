@@ -38,7 +38,11 @@ jobs:
           [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
           echo "SOURCE_SHA=$sha" >> "$GITHUB_ENV"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if [[ -f publication-state.json ]] && python3 -c 'import json,sys; sys.exit(json.load(open("publication-state.json"))["source_sha"] != sys.argv[1])' "$sha"; then
+            echo "ALREADY_PUBLISHED=1" >> "$GITHUB_ENV"
+          fi
       - name: Check signing configuration before expensive build
+        if: env.ALREADY_PUBLISHED != '1'
         env:
           KS: ${{ secrets.ELEANOR_KEYSTORE_B64 }}
           KP: ${{ secrets.ELEANOR_KEYSTORE_PASSWORD }}
@@ -49,6 +53,7 @@ jobs:
           set -euo pipefail
           test -n "$KS" && test -n "$KP" && test -n "$KEY" && test -n "$ALIAS" && [[ "$CERT" =~ ^[a-fA-F0-9]{64}$ ]] || { echo "Configure persistent Eleanor signing key first"; exit 1; }
       - name: Validate source and CI
+        if: env.ALREADY_PUBLISHED != '1'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -68,7 +73,7 @@ jobs:
           done
           echo "Source CI did not complete within the release gate"; exit 1
       - uses: actions/checkout@v4
-        if: env.DEFER_RELEASE != '1'
+        if: env.ALREADY_PUBLISHED != '1' && env.DEFER_RELEASE != '1'
         with:
           repository: KozeiroKodak/Eleanor
           ref: ${{ steps.request.outputs.sha }}
@@ -77,17 +82,36 @@ jobs:
           persist-credentials: false
       - name: Classify content and core changes
         id: plan
-        if: env.DEFER_RELEASE != '1'
+        if: env.ALREADY_PUBLISHED != '1' && env.DEFER_RELEASE != '1'
         run: |
           python3 -m unittest discover -s tests -v
           python3 scripts/plan_release.py
+      - name: Check existing signed release before building
+        id: reuse
+        if: steps.plan.outputs.core == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          if gh release view "$tag" --json body,assets,isDraft > /tmp/release.json 2>/tmp/release-error; then
+            python3 -c 'import json,os; r=json.load(open("/tmp/release.json")); assert ("Source: "+os.environ["SOURCE_SHA"]+".") in r["body"],"existing release source mismatch"; assert sum(a["name"]=="eleanor.apk" for a in r["assets"])==1,"existing signed APK unavailable"'
+            mkdir -p dist
+            gh release download "$tag" --pattern eleanor.apk --dir dist
+            echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+            echo "existing=true" >> "$GITHUB_OUTPUT"
+          else
+            grep -qi 'release not found' /tmp/release-error || { cat /tmp/release-error; exit 1; }
+            echo "existing=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-java@v4
         if: steps.plan.outputs.core == 'true' || steps.plan.outputs.modules == 'true'
         with:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-        if: steps.plan.outputs.core == 'true'
+        if: steps.plan.outputs.core == 'true' && steps.reuse.outputs.existing != 'true'
         with:
           gradle-version: '8.7'
       - if: steps.plan.outputs.core == 'true'
@@ -95,11 +119,15 @@ jobs:
           set -euo pipefail
           sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
           test -x "$sdk"
-          "$sdk" 'platforms;android-34' 'build-tools;35.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
-      - if: steps.plan.outputs.core == 'true'
+          if [[ "${{ steps.reuse.outputs.existing }}" == true ]]; then
+            "$sdk" 'build-tools;35.0.0'
+          else
+            "$sdk" 'platforms;android-34' 'build-tools;35.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+          fi
+      - if: steps.plan.outputs.core == 'true' && steps.reuse.outputs.existing != 'true'
         run: bash source/scripts/fetch-llama.sh
       - name: Validate native inference once
-        if: steps.plan.outputs.core == 'true'
+        if: steps.plan.outputs.core == 'true' && steps.reuse.outputs.existing != 'true'
         working-directory: source
         run: |
           set -euo pipefail
@@ -109,11 +137,11 @@ jobs:
           echo 'c866c9f113f2e9aa2225c5997ede437392b8fa844ba5db9e4c77e315ffe20800  /tmp/gemma.gguf' | sha256sum -c -
           /tmp/eleanor-build/eleanor_smoke /tmp/gemma.gguf
       - name: Test lint and build unsigned APK once
-        if: steps.plan.outputs.core == 'true'
+        if: steps.plan.outputs.core == 'true' && steps.reuse.outputs.existing != 'true'
         working-directory: source/android
         run: gradle --no-daemon :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
       - name: Sign with persistent release key
-        if: steps.plan.outputs.core == 'true'
+        if: steps.plan.outputs.core == 'true' && steps.reuse.outputs.existing != 'true'
         env:
           SIGNING_KEY_B64: ${{ secrets.ELEANOR_KEYSTORE_B64 }}
           KS_PASS: ${{ secrets.ELEANOR_KEYSTORE_PASSWORD }}
@@ -150,6 +178,7 @@ jobs:
         env:
           APK_CERT_SHA256: ${{ vars.APK_CERT_SHA256 }}
         run: |
+          python3 source/scripts/verify-apk.py dist/eleanor.apk
           python3 scripts/promote.py
           python3 scripts/manifest.py manifest.json
           python3 -m unittest discover -s tests -v
@@ -169,27 +198,27 @@ jobs:
           keytool -exportcert -keystore "$tmp/key.p12" -alias "$KEY_ALIAS" -storepass:env KS_PASS > "$tmp/cert.der"
           actual="$(sha256sum "$tmp/cert.der" | cut -d' ' -f1)"
           [[ "$actual" == "${APK_CERT_SHA256,,}" ]]
+          python3 -c 'import json,os; assert json.load(open("manifest.json"))["latest"]["certificate_sha256"] == os.environ["APK_CERT_SHA256"].lower()'
           openssl x509 -inform DER -in "$tmp/cert.der" -pubkey -noout > "$tmp/public.pem"
           openssl pkcs12 -in "$tmp/key.p12" -nocerts -nodes -passin env:KS_PASS -out "$tmp/private.pem"
           python3 scripts/sign_modules.py source "$tmp/private.pem" "$tmp/public.pem" modules/signed.json
       - name: Publish to OTA channel
-        if: steps.plan.outputs.core == 'true' || steps.plan.outputs.modules == 'true'
+        if: steps.plan.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           curl -fsSL https://api.github.com/repos/KozeiroKodak/Eleanor/git/ref/heads/main | python3 -c 'import json,os,sys; assert json.load(sys.stdin)["object"]["sha"] == os.environ["SOURCE_SHA"]'
           if [[ "${{ steps.plan.outputs.core }}" == true ]]; then
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            echo "Tag already exists. Use Publish OTA to recover a verified existing release; do not overwrite."
-            exit 1
+          if [[ "${{ steps.reuse.outputs.existing }}" != true ]]; then
+            gh release create "$RELEASE_TAG" dist/eleanor.apk --draft --prerelease --title "Eleanor $RELEASE_TAG" --notes "Source: $SOURCE_SHA. Local Gemma laboratory; release signing verified."
           fi
-          gh release create "$RELEASE_TAG" dist/eleanor.apk --draft --prerelease --title "Eleanor $RELEASE_TAG" --notes "Source: $SOURCE_SHA. Local Gemma laboratory; release signing verified."
           gh release edit "$RELEASE_TAG" --draft=false --prerelease
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add manifest.json
+          python3 -c 'import json,os; open("publication-state.json","w").write(json.dumps({"source_sha":os.environ["SOURCE_SHA"]},indent=2)+"\n")'
+          git add manifest.json publication-state.json
           if [[ -f modules/signed.json ]]; then git add modules/signed.json; fi
           git diff --cached --quiet && exit 0
           git commit -m "ota: publish validated core/content from ${SOURCE_SHA:0:12}"
