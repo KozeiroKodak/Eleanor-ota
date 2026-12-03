@@ -33,9 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           sha="$SOURCE_SHA"
-          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-            sha="$(bash scripts/source-gate.sh head)"
-          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == push ]]; then
             sha="$(python3 -c 'import json; print(json.load(open("release-request.json"))["source_sha"])')"
           fi
           [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
