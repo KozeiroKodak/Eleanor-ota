@@ -20,7 +20,10 @@ done
 if [ "${FAIL_ALL:-0}" = 1 ] || { [ "${FAIL_AUTH:-0}" = 1 ] && [ "$auth" = 1 ]; }; then exit 22; fi
 case "$url" in *head_sha=*) printf '%s' "${FILTERED_BODY:-$MOCK_BODY}" > "$out";; *) printf '%s' "$MOCK_BODY" > "$out";; esac'''.replace("\\$","$"))
         import json
-        self.env["MOCK_BODY"]=json.dumps({"workflow_runs":[{"name":"Update","head_sha":SHA,"event":"push","head_branch":"main","conclusion":"success","status":"completed","path":".github/workflows/update.yml","run_number":1,"run_attempt":1}]})
+        self.env["MOCK_BODY"]=json.dumps({"workflow_runs":[
+            {"name":"Update","head_sha":SHA,"event":"push","head_branch":"main","conclusion":"success","status":"completed","path":".github/workflows/update.yml","run_number":1,"run_attempt":1},
+            {"name":"Brain evaluation (no APK)","head_sha":SHA,"event":"push","head_branch":"main","conclusion":"success","status":"completed","path":".github/workflows/brain-eval.yml","run_number":1,"run_attempt":1}
+        ]})
     def mock(self,name,body):
         p=self.bin/name;p.write_text("#!/bin/sh\n"+body+"\n");p.chmod(0o755)
     def run_gate(self,*args):
@@ -39,6 +42,20 @@ case "$url" in *head_sha=*) printf '%s' "${FILTERED_BODY:-$MOCK_BODY}" > "$out";
         self.assertNotEqual(r.returncode,0);self.assertEqual(r.stdout,"")
     def test_wrong_commit_pending(self):
         self.assertEqual(self.run_gate("ci","b"*40).stdout.strip(),"pending")
+
+    def test_missing_brain_gate_is_pending(self):
+        import json
+        data=json.loads(self.env["MOCK_BODY"])
+        data["workflow_runs"]=[r for r in data["workflow_runs"] if r["name"]=="Update"]
+        self.env["MOCK_BODY"]=json.dumps(data)
+        self.assertEqual(self.run_gate("ci",SHA).stdout.strip(),"pending")
+
+    def test_failed_brain_gate_blocks(self):
+        import json
+        data=json.loads(self.env["MOCK_BODY"])
+        data["workflow_runs"][1]["conclusion"]="failure"
+        self.env["MOCK_BODY"]=json.dumps(data)
+        self.assertEqual(self.run_gate("ci",SHA).stdout.strip(),"failure")
 
     def test_empty_filtered_list_recovers_exact_run(self):
         self.env["FILTERED_BODY"]='{"workflow_runs":[]}'
