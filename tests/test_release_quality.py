@@ -19,3 +19,5 @@ class ReleaseQualityTests(unittest.TestCase):
         self.assertLess(s.index("name: Recheck frozen source before signing"),s.index("name: Sign with persistent release key"))
         self.assertLess(s.index("name: Publish to OTA channel"),s.index("name: Verify published manifest and release metadata"))
         self.assertIn('bash scripts/source-gate.sh verify "$SOURCE_SHA"',s[s.index("name: Publish to OTA channel"):])
+        self.assertIn("assert set(r)=={'source_sha','version','attempt'}",s)
+        self.assertIn('REQUEST_VERSION=',s)

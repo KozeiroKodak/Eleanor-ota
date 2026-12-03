@@ -36,9 +36,16 @@ case "${1:-}" in
 import json,sys
 with open(sys.argv[1]) as f:
     data=json.load(f)
-runs=[r for r in data["workflow_runs"] if r["name"]=="Update" and r.get("path","").split("@",1)[0]==".github/workflows/update.yml" and r["head_sha"]==sys.argv[2] and r["event"]=="push" and r["head_branch"]=="main"]
-runs.sort(key=lambda r:(r.get("run_number",0),r.get("run_attempt",0),r.get("id",0)),reverse=True)
-print((runs[0]["conclusion"] or "pending") if runs and runs[0]["status"]=="completed" else ("pending" if runs else "not_found"))
+required={"Update":".github/workflows/update.yml","Brain evaluation (no APK)":".github/workflows/brain-eval.yml"}
+results=[]
+for name,path in required.items():
+    runs=[r for r in data["workflow_runs"] if r["name"]==name and r.get("path","").split("@",1)[0]==path and r["head_sha"]==sys.argv[2] and r["event"]=="push" and r["head_branch"]=="main"]
+    runs.sort(key=lambda r:(r.get("run_number",0),r.get("run_attempt",0),r.get("id",0)),reverse=True)
+    results.append((runs[0]["conclusion"] or "pending") if runs and runs[0]["status"]=="completed" else ("pending" if runs else "not_found"))
+if "failure" in results or "cancelled" in results or "timed_out" in results: print("failure")
+elif "not_found" in results: print("not_found")
+elif all(x=="success" for x in results): print("success")
+else: print("pending")
 PY
     }
     query_ci "$url"

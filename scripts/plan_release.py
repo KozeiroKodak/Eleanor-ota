@@ -1,5 +1,5 @@
 """Plan core vs signed content release from exact main checkout."""
-import base64, json, re, runpy, subprocess
+import base64, json, os, re, runpy, subprocess
 from pathlib import Path
 from manifest import validate, require
 def core_path(p):
@@ -25,6 +25,8 @@ def main():
     g=(source/"android/app/build.gradle").read_text()
     code=int(re.search(r"(?m)^\s*versionCode\s+(\d+)",g).group(1))
     version=re.search(r"""(?m)^\s*versionName\s+['"]([^'"]+)""",g).group(1)
+    requested=os.environ.get("REQUEST_VERSION","")
+    require(not requested or requested==version,"release request version does not match source")
     old_sha=old["latest"]["source_sha"]
     subprocess.run(["git","-C",str(source),"merge-base","--is-ancestor",old_sha,"HEAD"],check=True)
     changed=subprocess.check_output(["git","-C",str(source),"diff","--name-only",old_sha,"HEAD"],text=True).splitlines()
@@ -33,7 +35,6 @@ def main():
     validator=runpy.run_path(str(source/"scripts/validate-modules.py"))
     core,modules=plan(old,version,code,changed,data,prev,validator)
     print(f"Core build={core}; content={modules}; version={version}; revision={data['revision']}")
-    import os
     with open(os.environ["GITHUB_OUTPUT"],"a") as f:
         f.write(f"core={str(core).lower()}\nmodules={str(modules).lower()}\nversion={version}\n")
 if __name__=="__main__":main()
