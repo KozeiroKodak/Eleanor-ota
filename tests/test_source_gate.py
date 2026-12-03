@@ -18,10 +18,11 @@ while [ "$#" -gt 0 ]; do
  esac
 done
 if [ "${FAIL_ALL:-0}" = 1 ] || { [ "${FAIL_AUTH:-0}" = 1 ] && [ "$auth" = 1 ]; }; then exit 22; fi
-case "$url" in *head_sha=*) printf '%s' "${FILTERED_BODY:-$MOCK_BODY}" > "$out";; *) printf '%s' "$MOCK_BODY" > "$out";; esac'''.replace("\\$","$"))
+case "$url" in */jobs?*) printf '%s' "$JOBS_BODY" > "$out";; *head_sha=*) printf '%s' "${FILTERED_BODY:-$MOCK_BODY}" > "$out";; *) printf '%s' "$MOCK_BODY" > "$out";; esac'''.replace("\\$","$"))
         import json
+        self.env["JOBS_BODY"]=json.dumps({"jobs":[{"name":"compare","status":"completed","conclusion":"success","steps":[{"name":"Verify model bytes and compare policies","conclusion":"success"}]}]})
         self.env["MOCK_BODY"]=json.dumps({"workflow_runs":[
-            {"name":"Update","head_sha":SHA,"event":"push","head_branch":"main","conclusion":"success","status":"completed","path":".github/workflows/update.yml","run_number":1,"run_attempt":1},
+            {"name":"Update","head_sha":SHA,"event":"push","head_branch":"main","conclusion":"success","status":"completed","path":".github/workflows/update.yml","id":123,"id":124,"run_number":1,"run_attempt":1},
             {"name":"Brain evaluation (no APK)","head_sha":SHA,"event":"push","head_branch":"main","conclusion":"success","status":"completed","path":".github/workflows/brain-eval.yml","run_number":1,"run_attempt":1}
         ]})
     def mock(self,name,body):
@@ -93,3 +94,12 @@ case "$url" in *head_sha=*) printf '%s' "${FILTERED_BODY:-$MOCK_BODY}" > "$out";
         data["workflow_runs"][0]["status"]="in_progress"
         self.env["MOCK_BODY"]=json.dumps(data)
         self.assertEqual(self.run_gate("ci",SHA).stdout.strip(),"pending")
+
+    def test_brain_workflow_green_but_comparison_skipped_blocks(self):
+        import json
+        self.env["JOBS_BODY"]=json.dumps({"jobs":[{"name":"compare","status":"completed","conclusion":"skipped","steps":[]}]})
+        self.assertEqual(self.run_gate("ci",SHA).stdout.strip(),"failure")
+    def test_brain_comparison_missing_actual_inference_blocks(self):
+        import json
+        self.env["JOBS_BODY"]=json.dumps({"jobs":[{"name":"compare","status":"completed","conclusion":"success","steps":[]}]})
+        self.assertEqual(self.run_gate("ci",SHA).stdout.strip(),"failure")

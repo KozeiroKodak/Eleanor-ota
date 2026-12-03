@@ -57,6 +57,27 @@ PY
       result="$(select_ci)"
     fi
     [[ "$result" != not_found ]] || result=pending
+    if [[ "$result" == success ]]; then
+      brain_run="$(python3 - "$tmp" "$sha" <<'PY'
+import json,sys
+runs=[r for r in json.load(open(sys.argv[1]))["workflow_runs"] if r["name"]=="Brain evaluation (no APK)" and r.get("path","").split("@",1)[0]==".github/workflows/brain-eval.yml" and r["head_sha"]==sys.argv[2] and r["event"]=="push" and r["head_branch"]=="main"]
+runs.sort(key=lambda r:(r.get("run_number",0),r.get("run_attempt",0),r.get("id",0)),reverse=True)
+print(str(runs[0]["id"])+"/attempts/"+str(runs[0].get("run_attempt",1)))
+PY
+)"
+      query_ci "https://api.github.com/repos/KozeiroKodak/Eleanor/actions/runs/$brain_run/jobs?per_page=100"
+      result="$(python3 - "$tmp" <<'PY'
+import json,sys
+jobs=json.load(open(sys.argv[1]))["jobs"]
+matches=[j for j in jobs if j["name"]=="compare"]
+if len(matches)!=1 or matches[0]["status"]!="completed":print("pending")
+elif matches[0]["conclusion"]!="success":print("failure")
+else:
+    steps=matches[0].get("steps",[])
+    print("success" if any(s["name"]=="Verify model bytes and compare policies" and s["conclusion"]=="success" for s in steps) else "failure")
+PY
+)"
+    fi
     printf '%s\n' "$result"
     ;;
   *) echo 'Usage: source-gate.sh head|verify SHA|ci SHA' >&2; exit 2 ;;
