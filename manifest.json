@@ -3,13 +3,13 @@
   "channel": "alpha",
   "status": "available",
   "latest": {
-    "version_name": "0.1.27-alpha",
-    "version_code": 28,
-    "source_sha": "141a1d8e8a178587444811496c3be93fd06b8fff",
+    "version_name": "0.1.28-alpha",
+    "version_code": 29,
+    "source_sha": "412ac04918597597726f59d6b8ef039f7c32eaba",
     "package_id": "io.github.kozeirokodak.eleanor",
-    "sha256": "4170ed948bb2284b607c5c40419fdc6c1898c2f7d8392b558ab86f40c8d9d7eb",
-    "size_bytes": 136759087,
+    "sha256": "e9834fe5883a05b41aefc105a8a7333fd4c1d665e766cf707e735fe7ffcad777",
+    "size_bytes": 136775471,
     "certificate_sha256": "cd2d0e5e5583a364d34d5450bfa86a4bd954a5a9122604c1876005b81cb13a36",
-    "url": "https://github.com/KozeiroKodak/Eleanor-ota/releases/download/v0.1.27-alpha/eleanor.apk"
+    "url": "https://github.com/KozeiroKodak/Eleanor-ota/releases/download/v0.1.28-alpha/eleanor.apk"
   }
 }
