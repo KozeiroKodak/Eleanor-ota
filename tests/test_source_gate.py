@@ -22,8 +22,8 @@ case "$url" in */jobs?*) printf '%s' "$JOBS_BODY" > "$out";; *head_sha=*) printf
         import json
         self.env["JOBS_BODY"]=json.dumps({"jobs":[{"name":"compare","status":"completed","conclusion":"success","steps":[{"name":"Verify model bytes and compare policies","conclusion":"success"}]}]})
         self.env["MOCK_BODY"]=json.dumps({"workflow_runs":[
-            {"name":"Update","head_sha":SHA,"event":"push","head_branch":"main","conclusion":"success","status":"completed","path":".github/workflows/update.yml","id":123,"id":124,"run_number":1,"run_attempt":1},
-            {"name":"Brain evaluation (no APK)","head_sha":SHA,"event":"push","head_branch":"main","conclusion":"success","status":"completed","path":".github/workflows/brain-eval.yml","run_number":1,"run_attempt":1}
+            {"name":"Update","head_sha":SHA,"event":"push","head_branch":"main","conclusion":"success","status":"completed","path":".github/workflows/update.yml","id":123,"run_number":1,"run_attempt":1},
+            {"name":"Brain evaluation (no APK)","head_sha":SHA,"event":"push","head_branch":"main","conclusion":"success","status":"completed","path":".github/workflows/brain-eval.yml","id":124,"run_number":1,"run_attempt":1}
         ]})
     def mock(self,name,body):
         p=self.bin/name;p.write_text("#!/bin/sh\n"+body+"\n");p.chmod(0o755)
