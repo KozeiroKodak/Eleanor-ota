@@ -60,6 +60,14 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            actual="$(bash scripts/source-gate.sh head)"
+            if [[ "$actual" != "$SOURCE_SHA" ]]; then
+              echo "::notice::Stale release request $SOURCE_SHA; main is $actual. A new explicit request is required."
+              echo 'DEFER_RELEASE=1' >> "$GITHUB_ENV"
+              exit 0
+            fi
+          fi
           bash scripts/source-gate.sh verify "$SOURCE_SHA"
           # A release request may arrive immediately after merge. Only build after
           # the exact main push has passed all CI checks.
@@ -87,6 +95,20 @@ jobs:
         run: |
           python3 -m unittest discover -s tests -v
           python3 scripts/plan_release.py
+      - name: Set up Deno for mandatory pre-publication checks
+        if: steps.plan.outcome == 'success' && hashFiles('source/supabase/functions/gemini-chat/multi_research_test.ts') != ''
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Mandatory pre-publication research regression (no APK or credentials)
+        if: steps.plan.outcome == 'success' && hashFiles('source/supabase/functions/gemini-chat/multi_research_test.ts') != ''
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -v
+          python3 scripts/validate-modules.py modules/content.json
+          deno check supabase/functions/gemini-chat/index.ts
+          deno test supabase/functions/gemini-chat/*_test.ts
       - name: Check existing signed release before building
         id: reuse
         if: steps.plan.outputs.core == 'true'
@@ -180,6 +202,9 @@ jobs:
       - name: Compiler cache statistics
         if: always() && steps.plan.outputs.core == 'true' && steps.reuse.outputs.existing != 'true'
         run: if command -v ccache >/dev/null; then ccache -s; fi
+      - name: Recheck frozen source before signing
+        if: steps.plan.outputs.core == 'true' && steps.reuse.outputs.existing != 'true'
+        run: bash scripts/source-gate.sh verify "$SOURCE_SHA"
       - name: Sign with persistent release key
         if: steps.plan.outputs.core == 'true' && steps.reuse.outputs.existing != 'true'
         env:
@@ -264,20 +289,20 @@ jobs:
           git commit -m "ota: publish validated core/content from ${SOURCE_SHA:0:12}"
           git push origin HEAD:main
 
-      - name: Set up Deno for post-publication checks
-        if: steps.plan.outcome == 'success' && hashFiles('source/supabase/functions/gemini-chat/multi_research_test.ts') != ''
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-      - name: Post-publication research regression (no APK or credentials)
-        if: steps.plan.outcome == 'success' && hashFiles('source/supabase/functions/gemini-chat/multi_research_test.ts') != ''
-        working-directory: source
+      - name: Verify published manifest and release metadata
+        if: steps.plan.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 -m unittest discover -s tests -v
-          python3 scripts/validate-modules.py modules/content.json
-          deno check supabase/functions/gemini-chat/index.ts
-          deno test supabase/functions/gemini-chat/*_test.ts
+          git fetch origin main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+          python3 -c 'import json,os; assert json.load(open("publication-state.json"))["source_sha"] == os.environ["SOURCE_SHA"]'
+          python3 scripts/manifest.py manifest.json
+          if [[ "${{ steps.plan.outputs.core }}" == true ]]; then
+            gh release view "$RELEASE_TAG" --json isDraft,assets > /tmp/published-release.json
+            python3 -c 'import json; r=json.load(open("/tmp/published-release.json")); m=json.load(open("manifest.json"))["latest"]; assert not r["isDraft"]; a=[a for a in r["assets"] if a["name"]=="eleanor.apk"]; assert len(a)==1 and a[0]["size"]==m["size_bytes"],"published APK size mismatch"'
+          fi
       - name: Post-publication public search availability (one-time, no credentials)
         if: steps.plan.outputs.core == 'true' && hashFiles('source/supabase/functions/gemini-chat/multi_research_test.ts') != ''
         continue-on-error: true
