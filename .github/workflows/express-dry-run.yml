@@ -1,0 +1,76 @@
+name: OTA Express dry-run
+on:
+  pull_request:
+    paths: [.github/workflows/express-dry-run.yml, scripts/express_*.py, tests/test_express_*.py, docs/express-transition.md]
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact SHA at the head of the authorized Eleanor draft PR
+        required: true
+        type: string
+      source_pr:
+        description: Authorized Eleanor draft PR number
+        required: true
+        type: number
+      channel:
+        description: Channel to plan without publishing
+        required: true
+        type: choice
+        options: [preview, official]
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+concurrency:
+  group: ota-express-dry-run-${{ github.event_name == 'workflow_dispatch' && inputs.channel || github.ref }}
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: python3 -m unittest discover -s tests -v
+  plan:
+    if: github.event_name == 'workflow_dispatch'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      SOURCE_PR: ${{ inputs.source_pr }}
+      CHANNEL: ${{ inputs.channel }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Validate immutable request
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$SOURCE_PR" =~ ^[1-9][0-9]*$ ]]
+          [[ "$CHANNEL" == preview || "$CHANNEL" == official ]]
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: KozeiroKodak/Eleanor
+          ref: ${{ inputs.source_sha }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify exact source without building or signing
+        id: plan
+        run: python3 scripts/express_plan.py --source source --sha "$SOURCE_SHA" --channel "$CHANNEL" --output build/express-plan.json
+      - name: Verify existing mandatory gates for exact draft SHA
+        run: python3 scripts/express_gate.py "$SOURCE_SHA" "$SOURCE_PR" ${{ steps.plan.outputs.apk_required == 'true' && '--require-android' || '' }}
+      - name: Prove dry-run has no publication authority
+        run: |
+          set -euo pipefail
+          test "$(python3 -c 'import json; print(str(json.load(open("build/express-plan.json"))["publish"]).lower())')" = false
+          git diff --exit-code -- manifest.json publication-state.json channels
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ota-express-plan-${{ inputs.channel }}-${{ inputs.source_sha }}
+          path: build/express-plan.json
+          if-no-files-found: error
+          retention-days: 14
