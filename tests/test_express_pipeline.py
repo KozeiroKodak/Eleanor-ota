@@ -23,11 +23,21 @@ class ExpressPipelineTests(unittest.TestCase):
         plan=build_plan("preview",SOURCE,"0.1.35-alpha",36,23,["android/app/src/main/java/Core.java"],self.legacy());self.assertTrue(plan["apk_required"])
         with self.assertRaises(AssertionError):build_plan("preview",SOURCE,"0.1.35-alpha",36,23,["docs/x.md"],self.legacy(),global_code=37)
     def gate_fixture(self):
-        pr={"number":32,"state":"open","draft":True,"head":{"sha":SOURCE},"base":{"ref":"main"}}
+        pr={"number":32,"state":"open","draft":True,"head":{"sha":SOURCE,"repo":{"full_name":"KozeiroKodak/Eleanor"},"ref":"develop/0.1.34-final-core36"},"base":{"ref":"main"}}
         runs=[{"id":1,"name":"Update","head_sha":SOURCE,"event":"pull_request","status":"completed","conclusion":"success","run_number":1,"run_attempt":1},{"id":2,"name":"Brain evaluation (no APK)","head_sha":SOURCE,"event":"pull_request","status":"completed","conclusion":"success","run_number":1,"run_attempt":1}]
         jobs={1:[{"name":"foundation","conclusion":"success"},{"name":"android-pr","conclusion":"success","steps":[{"name":"Compile and test changed Android core","conclusion":"success"}]}],2:[{"name":"compare","conclusion":"success","steps":[{"name":"Verify model bytes and compare policies","conclusion":"success"}]}]};return pr,runs,jobs
     def test_exact_draft_gate_is_fail_closed(self):
         pr,runs,jobs=self.gate_fixture();self.assertTrue(evaluate(pr,runs,jobs,SOURCE,32,True));jobs[1][1]["steps"]=[]
+        with self.assertRaises(ValueError):evaluate(pr,runs,jobs,SOURCE,32,True)
+    def test_new_pending_gate_blocks_old_success(self):
+        pr,runs,jobs=self.gate_fixture()
+        runs.append(dict(runs[0],id=3,run_number=2,status="in_progress",conclusion=None))
+        with self.assertRaises(ValueError):evaluate(pr,runs,jobs,SOURCE,32,True)
+    def test_unapproved_source_blocks(self):
+        pr,runs,jobs=self.gate_fixture()
+        pr["number"]=99
+        with self.assertRaises(ValueError):evaluate(pr,runs,jobs,SOURCE,99,True)
+        pr["number"]=32;pr["head"]["repo"]["full_name"]="other/Eleanor"
         with self.assertRaises(ValueError):evaluate(pr,runs,jobs,SOURCE,32,True)
     def test_workflow_has_no_signing_or_publication_authority(self):
         w=(ROOT/".github/workflows/express-dry-run.yml").read_text();self.assertIn("contents: read",w);self.assertNotIn("secrets.",w);self.assertNotIn("environment:",w);self.assertNotIn("gh release",w);self.assertNotIn("git push",w);self.assertIn("persist-credentials: false",w)

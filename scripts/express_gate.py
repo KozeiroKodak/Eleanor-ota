@@ -4,11 +4,11 @@ API="https://api.github.com/repos/KozeiroKodak/Eleanor"
 def require(ok,msg):
     if not ok:raise ValueError(msg)
 def evaluate(pr,runs,jobs,sha,number,require_android):
-    require(pr["number"]==number and pr["state"]=="open" and pr["draft"] is True,"source PR is not an open draft");require(pr["head"]["sha"]==sha and pr["base"]["ref"]=="main","source PR identity mismatch")
+    require(number==32 and pr["number"]==number and pr["state"]=="open" and pr["draft"] is True,"source PR is not an open draft");require(pr["head"]["sha"]==sha and pr["base"]["ref"]=="main" and pr["head"]["repo"]["full_name"]=="KozeiroKodak/Eleanor" and pr["head"]["ref"]=="develop/0.1.34-final-core36","source PR identity mismatch")
     selected={}
     for name in ("Update","Brain evaluation (no APK)"):
-        found=[r for r in runs if r["name"]==name and r["head_sha"]==sha and r["event"]=="pull_request" and r["status"]=="completed"]
-        found.sort(key=lambda r:(r.get("run_number",0),r.get("run_attempt",0),r["id"]),reverse=True);require(found and found[0]["conclusion"]=="success","required PR gate missing: "+name);selected[name]=found[0]
+        found=[r for r in runs if r["name"]==name and r["head_sha"]==sha and r["event"]=="pull_request"]
+        found.sort(key=lambda r:(r.get("run_number",0),r.get("run_attempt",0),r["id"]),reverse=True);require(found and found[0]["status"]=="completed" and found[0]["conclusion"]=="success","required PR gate missing: "+name);selected[name]=found[0]
     update=jobs[selected["Update"]["id"]];brain=jobs[selected["Brain evaluation (no APK)"]["id"]]
     require(any(j["name"]=="foundation" and j["conclusion"]=="success" for j in update),"foundation gate missing")
     if require_android:
