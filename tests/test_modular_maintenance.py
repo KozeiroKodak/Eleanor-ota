@@ -1,11 +1,37 @@
-import sys, unittest
+import copy, sys, unittest
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import modular_publish
 class ModularMaintenanceTests(unittest.TestCase):
-    def test_content_is_a_knowledge_only_increment(self):
+    def test_content_is_a_safe_increment(self):
         self.assertIn(modular_publish.assert_maintenance(*modular_publish.load()), ("pending", "unchanged"))
+    def test_cognitive_maintenance_preserves_unrelated_fields(self):
+        _, previous = modular_publish.load()
+        candidate = copy.deepcopy(previous)
+        candidate["revision"] += 1
+        candidate["modules"]["brain"]["version"] += 1
+        candidate["modules"]["brain"]["prompt"] += " Test."
+        self.assertEqual(modular_publish.assert_maintenance(candidate, previous), "pending")
+        for module, key, value in (("brain", "retry", 9), ("voice", "pitch", 9),
+                                   ("knowledge", "entries", [])):
+            bad = copy.deepcopy(candidate)
+            bad["modules"][module][key] = value
+            with self.assertRaises(ValueError):
+                modular_publish.assert_maintenance(bad, previous)
+        candidate["modules"]["brain"]["version"] -= 1
+        with self.assertRaises(ValueError):
+            modular_publish.assert_maintenance(candidate, previous)
+    def test_rollback_is_forward_revision(self):
+        _, previous = modular_publish.load()
+        candidate = copy.deepcopy(previous)
+        candidate["revision"] += 1
+        candidate["modules"]["brain"]["version"] += 1
+        candidate["modules"]["brain"]["prompt"] = "Previous verified prompt."
+        self.assertEqual(modular_publish.assert_maintenance(candidate, previous), "pending")
+        candidate["revision"] -= 2
+        with self.assertRaises(ValueError):
+            modular_publish.assert_maintenance(candidate, previous)
     def test_public_apk_identity_stays(self):
         latest = modular_publish.manifest()["latest"]
         self.assertEqual(latest["version_name"], "0.1.34-alpha")

@@ -27,16 +27,26 @@ def assert_maintenance(content, previous):
     current, prior = content["modules"], previous["modules"]
     if set(current) != set(prior):
         raise ValueError("module set changed")
-    for name in current:
-        if name != "knowledge" and current[name] != prior[name]:
-            raise ValueError("non-knowledge module changed: " + name)
-    if current["knowledge"]["version"] != prior["knowledge"]["version"] + 1:
-        raise ValueError("knowledge version was not incremented")
-    if current["knowledge"]["entries"][:-1] != prior["knowledge"]["entries"]:
-        raise ValueError("existing knowledge changed")
-    added = current["knowledge"]["entries"][-1]
-    if added != {"question": QUESTION, "answer": ANSWER}:
-        raise ValueError("unexpected knowledge entry")
+    changed = {name for name in current if current[name] != prior[name]}
+    if changed == {"knowledge"}:
+        if current["knowledge"]["version"] != prior["knowledge"]["version"] + 1:
+            raise ValueError("knowledge version was not incremented")
+        if current["knowledge"]["entries"][:-1] != prior["knowledge"]["entries"]:
+            raise ValueError("existing knowledge changed")
+        added = current["knowledge"]["entries"][-1]
+        if added != {"question": QUESTION, "answer": ANSWER}:
+            raise ValueError("unexpected knowledge entry")
+    elif changed and changed <= {"brain", "integrations"}:
+        allowed = {"brain": {"prompt"}, "integrations": {"auxiliary_prompt", "live_phrases"}}
+        for name in changed:
+            a, b = prior[name], current[name]
+            if set(a) != set(b) or b["version"] != a["version"] + 1:
+                raise ValueError("invalid maintenance version or keys: " + name)
+            fields = {key for key in a if a[key] != b[key]} - {"version"}
+            if not fields or not fields <= allowed[name]:
+                raise ValueError("unexpected maintenance fields: " + name)
+    else:
+        raise ValueError("unexpected module changes")
     return "pending"
 def source_sha():
     sha = manifest()["latest"]["source_sha"]
