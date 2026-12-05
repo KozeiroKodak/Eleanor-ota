@@ -105,19 +105,26 @@ jobs:
         run: |
           set -euo pipefail
           tag="express-preview-${SOURCE_SHA}"
-          if gh release view "$tag" --json isDraft,assets,body > /tmp/retained.json 2>/tmp/retained-error; then
+          code="$(curl -sS -o /tmp/retained.json -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${tag}")"
+          if [[ "$code" == "200" ]]; then
             python3 - <<'PY'
             import json, os
             r=json.load(open("/tmp/retained.json"))
-            assert r["isDraft"] is True, "retained preview is public"
+            assert r["draft"] is True, "retained preview is public"
             names=[a["name"] for a in r["assets"]]
             assert names.count("eleanor.apk")==1, names
-            assert "Source: "+os.environ["SOURCE_SHA"]+"." in r["body"]
+            assert "Source: "+os.environ["SOURCE_SHA"]+"." in (r.get("body") or "")
             PY
             echo "existing=true" >> "$GITHUB_OUTPUT"
-          else
-            grep -qi 'release not found' /tmp/retained-error || { cat /tmp/retained-error; exit 1; }
+          elif [[ "$code" == "404" ]]; then
             echo "existing=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release lookup failed: ${code}"
+            exit 1
           fi
       - name: Set up Deno for pre-sign checks
         if: steps.reuse.outputs.existing != 'true' && hashFiles('source/supabase/functions/gemini-chat/multi_research_test.ts') != ''
