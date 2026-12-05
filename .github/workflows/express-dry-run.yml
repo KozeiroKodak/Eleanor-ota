@@ -1,7 +1,7 @@
 name: OTA Express dry-run
 on:
   pull_request:
-    paths: [.github/workflows/express-dry-run.yml, scripts/express_*.py, tests/test_express_*.py, docs/express-transition.md]
+    paths: [.github/workflows/express-dry-run.yml, .github/workflows/express-preview-retain.yml, scripts/express_*.py, tests/test_express_*.py, docs/express-transition.md]
   workflow_dispatch:
     inputs:
       source_sha:
