@@ -1,0 +1,57 @@
+name: Modular maintenance
+on:
+  push:
+    branches: [main]
+    paths:
+      - modules/content.json
+      - .github/workflows/modular-maintenance.yml
+      - scripts/modular_publish.py
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: ota-modular-content
+  cancel-in-progress: false
+jobs:
+  sign:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: eleanor-ota
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Test the module contract
+        run: python3 -m unittest discover -s tests -v
+      - name: Sign the module revision without an APK
+        env:
+          SIGNING_KEY_B64: ${{ secrets.ELEANOR_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ELEANOR_KEYSTORE_PASSWORD }}
+          APK_CERT_SHA256: ${{ vars.APK_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          state="$(python3 scripts/modular_publish.py check)"
+          if [[ "$state" == unchanged ]]; then
+            echo "Module content already signed"
+            exit 0
+          fi
+          umask 077
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          printf '%s' "$SIGNING_KEY_B64" | base64 -d > "$tmp/key.p12"
+          openssl pkcs12 -in "$tmp/key.p12" -clcerts -nokeys -passin env:KS_PASS -out "$tmp/cert.pem"
+          actual="$(openssl x509 -in "$tmp/cert.pem" -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1)"
+          [[ "$actual" == "${APK_CERT_SHA256,,}" ]]
+          python3 -c 'import json,os; assert json.load(open("manifest.json"))["latest"]["certificate_sha256"]==os.environ["APK_CERT_SHA256"].lower()'
+          openssl x509 -in "$tmp/cert.pem" -pubkey -noout > "$tmp/public.pem"
+          openssl pkcs12 -in "$tmp/key.p12" -nocerts -nodes -passin env:KS_PASS -out "$tmp/private.pem"
+          python3 scripts/modular_publish.py sign "$tmp/private.pem" "$tmp/public.pem"
+      - name: Publish signed modules only
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- manifest.json publication-state.json release-request.json
+          git add modules/signed.json
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "ota: publish signed modules without rebuilding the APK"
+          git push origin HEAD:main
