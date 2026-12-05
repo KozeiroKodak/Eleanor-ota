@@ -33,10 +33,17 @@ class ModularMaintenanceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             modular_publish.assert_maintenance(candidate, previous)
     def test_public_apk_identity_stays(self):
-        latest = modular_publish.manifest()["latest"]
-        self.assertEqual(latest["version_name"], "0.1.34-alpha")
-        self.assertEqual(latest["version_code"], 36)
-        self.assertEqual(latest["source_sha"], "1c09bde97cb5af35ebf9ba5155500e0aee3349fa")
+        # Compare against the actual manifest at invocation, not a retired release.
+        # This runs both before and after the core release plan updates its manifest.
+        paths = [ROOT / name for name in ("manifest.json", "publication-state.json", "release-request.json")]
+        before = [path.read_bytes() for path in paths]
+        _, previous = modular_publish.load()
+        candidate = copy.deepcopy(previous)
+        candidate["revision"] += 1
+        candidate["modules"]["brain"]["version"] += 1
+        candidate["modules"]["brain"]["prompt"] += " Test."
+        self.assertEqual(modular_publish.assert_maintenance(candidate, previous), "pending")
+        self.assertEqual([path.read_bytes() for path in paths], before)
     def test_workflow_does_not_rebuild_or_promote(self):
         text = (ROOT / ".github/workflows/modular-maintenance.yml").read_text()
         self.assertNotIn("gh release", text)
