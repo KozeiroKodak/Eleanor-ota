@@ -43,7 +43,7 @@ class PreviewDispatchTests(unittest.TestCase):
         self.assertEqual(req["version_name"], "0.1.34-alpha")
         self.assertEqual(req["version_code"], 36)
         self.assertEqual(req["modules_revision"], 22)
-        self.assertEqual(req["dispatch_attempt"], 2)
+        self.assertEqual(req["dispatch_attempt"], 3)
 
 
 if __name__ == "__main__":
