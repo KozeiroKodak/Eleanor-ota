@@ -1,8 +1,36 @@
+import subprocess
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "express-preview-retain.yml"
+
+
+def run_scripts(text):
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        if lines[i].strip() == "run: |":
+            base = None
+            body = []
+            j = i + 1
+            while j < len(lines):
+                line = lines[j]
+                if line.strip() == "":
+                    body.append("")
+                    j += 1
+                    continue
+                indent = len(line) - len(line.lstrip(" "))
+                if base is None:
+                    base = indent
+                if indent < base:
+                    break
+                body.append(line[base:])
+                j += 1
+            yield "\n".join(body) + "\n"
+            i = j
+        else:
+            i += 1
 
 
 class PreviewRetainTests(unittest.TestCase):
@@ -31,6 +59,12 @@ class PreviewRetainTests(unittest.TestCase):
         self.assertIn('echo "existing=false"', text)
         self.assertNotIn("release not found", text)
         self.assertIn('r["draft"] is True', text)
+        self.assertNotIn("<<'PY'", text.split("name: Reuse the single retained draft", 1)[1].split("name: Set up Deno", 1)[0])
+
+    def test_every_run_script_parses(self):
+        for script in run_scripts(WORKFLOW.read_text()):
+            result = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

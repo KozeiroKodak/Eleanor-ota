@@ -111,14 +111,7 @@ jobs:
             -H "X-GitHub-Api-Version: 2022-11-28" \
             "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${tag}")"
           if [[ "$code" == "200" ]]; then
-            python3 - <<'PY'
-            import json, os
-            r=json.load(open("/tmp/retained.json"))
-            assert r["draft"] is True, "retained preview is public"
-            names=[a["name"] for a in r["assets"]]
-            assert names.count("eleanor.apk")==1, names
-            assert "Source: "+os.environ["SOURCE_SHA"]+"." in (r.get("body") or "")
-            PY
+            python3 -c 'import json,os; r=json.load(open("/tmp/retained.json")); assert r["draft"] is True, "retained preview is public"; names=[a["name"] for a in r["assets"]]; assert names.count("eleanor.apk")==1, names; assert ("Source: "+os.environ["SOURCE_SHA"]+".") in (r.get("body") or "")'
             echo "existing=true" >> "$GITHUB_OUTPUT"
           elif [[ "$code" == "404" ]]; then
             echo "existing=false" >> "$GITHUB_OUTPUT"
