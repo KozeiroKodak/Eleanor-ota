@@ -12,3 +12,7 @@ Estado desta ordem: planejamento verificável, sem publicação. O canal públic
 6. Revalidar os manifestos publicados e o asset antes de liberar a ponte.
 
 Mudança apenas modular mantém `versionCode` e APK. Mudança nativa exige versionCode global maior. Backend e documentação não podem mascarar mudança nativa. Falha ou ausência de qualquer gate bloqueia a publicação. O código de uma PR nunca executa em job com segredos de assinatura.
+
+## Retenção restrita do preview
+
+O workflow `OTA Express preview retain` só aceita `workflow_dispatch` na `main`. Antes de compilar, cria e apaga um release draft de prova e exige que o acesso anônimo não receba o arquivo. O APK resultante, uma única vez, fica no release draft `express-preview-<sha>`. O manifesto público, `publication-state.json` e o canal official não são alterados. Não há artefato de Actions, porque o repositório é público. Build e assinatura permanecem no mesmo job para o binário não atravessar um artefato público; esse workflow não tem etapa de publicação.
