@@ -1,0 +1,107 @@
+name: PR Autopilot
+
+# Runs from the default branch, rather than executing privileged code
+# from a potentially unreviewed feature branch.
+on:
+  workflow_run:
+    workflows: ['PR Autopilot validate']
+    types: [completed]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: pr-autopilot-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  manage-pr:
+    if: github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+      SOURCE_BRANCH: ${{ github.event.workflow_run.head_branch }}
+      SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+      VALIDATION_RESULT: ${{ github.event.workflow_run.conclusion }}
+    steps:
+      - name: Check source, branch and freshness
+        id: guard
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'eligible=false' >> "$GITHUB_OUTPUT"
+          # Never process forks, release branches, main or unrecognized branch names.
+          [[ "$GH_REPO" == 'KozeiroKodak/Eleanor-ota' && "$SOURCE_REPO" == "$GH_REPO" ]] || exit 0
+          case "$SOURCE_BRANCH" in
+            work/*|feature/*|fix/*|develop/*|chore/*) ;;
+            *) exit 0 ;;
+          esac
+          [[ "$SOURCE_BRANCH" =~ ^(work|feature|fix|develop|chore)/[a-zA-Z0-9._/-]+$ ]] || exit 0
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 0
+          current_sha="$(gh api "repos/$GH_REPO/branches/$SOURCE_BRANCH" --jq .commit.sha)"
+          [[ "$current_sha" == "$SOURCE_SHA" ]] || { echo "Stale run; skipping"; exit 0; }
+          echo 'eligible=true' >> "$GITHUB_OUTPUT"
+
+      - name: Find or create draft pull request
+        if: steps.guard.outputs.eligible == 'true'
+        id: pr
+        shell: bash
+        run: |
+          set -euo pipefail
+          number="$(gh pr list --repo "$GH_REPO" --head "$SOURCE_BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
+          if [[ -z "$number" ]]; then
+            # This deliberately starts as Draft, never merging or publishing.
+            body="$(cat <<'BODY'
+          <!-- pr-autopilot:managed-v1 -->
+          Automatically opened for an authorized working branch.
+
+          The PR Autopilot changes this PR to Ready for review only after
+          the exact pushed SHA passes the OTA validation job.
+          It does not merge, sign APKs, dispatch release workflows or publish OTA.
+          BODY
+          )"
+            url="$(gh pr create --repo "$GH_REPO" --base main --head "$SOURCE_BRANCH" --draft --title "Auto PR: $SOURCE_BRANCH" --body "$body")"
+            number="${url##*/}"
+            echo "Created draft PR #$number"
+          fi
+          body="$(gh pr view "$number" --repo "$GH_REPO" --json body --jq .body)"
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+          if [[ "$body" == *'<!-- pr-autopilot:managed-v1 -->'* ]]; then
+            echo 'managed=true' >> "$GITHUB_OUTPUT"
+          else
+            # Intentionally do not change draft state of manually created PRs.
+            echo 'managed=false' >> "$GITHUB_OUTPUT"
+            echo "Existing PR #$number is not autopilot-managed; leaving it untouched"
+          fi
+
+      - name: Ready for review after verified gates
+        if: steps.guard.outputs.eligible == 'true' && steps.pr.outputs.managed == 'true'
+        shell: bash
+        env:
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+        run: |
+          set -euo pipefail
+          if [[ "$VALIDATION_RESULT" != success ]]; then
+            echo "Validation did not pass; leaving PR in Draft"
+            exit 0
+          fi
+          # Check again: a newer push must not be marked ready by stale green CI.
+          current_sha="$(gh api "repos/$GH_REPO/branches/$SOURCE_BRANCH" --jq .commit.sha)"
+          [[ "$current_sha" == "$SOURCE_SHA" ]] || { echo "Head moved; leaving Draft"; exit 0; }
+          pr_sha="$(gh pr view "$PR_NUMBER" --repo "$GH_REPO" --json headRefOid --jq .headRefOid)"
+          [[ "$pr_sha" == "$SOURCE_SHA" ]] || { echo "PR head changed; leaving Draft"; exit 0; }
+          # Do not trust a branch-modified copy of the validation workflow:
+          # it must match the copy in main before the green result is accepted.
+          main_blob="$(gh api "repos/$GH_REPO/contents/.github/workflows/pr-autopilot-validate.yml?ref=main" --jq .sha)"
+          tested_blob="$(gh api "repos/$GH_REPO/contents/.github/workflows/pr-autopilot-validate.yml?ref=$SOURCE_SHA" --jq .sha)"
+          [[ "$main_blob" == "$tested_blob" ]] || { echo "Validator changed on branch; leaving Draft"; exit 0; }
+          draft="$(gh pr view "$PR_NUMBER" --repo "$GH_REPO" --json isDraft --jq .isDraft)"
+          if [[ "$draft" == true ]]; then
+            gh pr ready "$PR_NUMBER" --repo "$GH_REPO"
+          else
+            echo "PR already ready; no change"
+          fi
