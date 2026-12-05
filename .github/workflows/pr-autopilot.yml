@@ -42,7 +42,8 @@ jobs:
           esac
           [[ "$SOURCE_BRANCH" =~ ^(work|feature|fix|develop|chore)/[a-zA-Z0-9._/-]+$ ]] || exit 0
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 0
-          current_sha="$(gh api "repos/$GH_REPO/branches/$SOURCE_BRANCH" --jq .commit.sha)"
+          encoded_branch="$(python3 -c 'import os, urllib.parse; print(urllib.parse.quote(os.environ["SOURCE_BRANCH"], safe=""))')"
+          current_sha="$(gh api "repos/$GH_REPO/branches/$encoded_branch" --jq .commit.sha)"
           [[ "$current_sha" == "$SOURCE_SHA" ]] || { echo "Stale run; skipping"; exit 0; }
           echo 'eligible=true' >> "$GITHUB_OUTPUT"
 
@@ -90,7 +91,8 @@ jobs:
             exit 0
           fi
           # Check again: a newer push must not be marked ready by stale green CI.
-          current_sha="$(gh api "repos/$GH_REPO/branches/$SOURCE_BRANCH" --jq .commit.sha)"
+          encoded_branch="$(python3 -c 'import os, urllib.parse; print(urllib.parse.quote(os.environ["SOURCE_BRANCH"], safe=""))')"
+          current_sha="$(gh api "repos/$GH_REPO/branches/$encoded_branch" --jq .commit.sha)"
           [[ "$current_sha" == "$SOURCE_SHA" ]] || { echo "Head moved; leaving Draft"; exit 0; }
           pr_sha="$(gh pr view "$PR_NUMBER" --repo "$GH_REPO" --json headRefOid --jq .headRefOid)"
           [[ "$pr_sha" == "$SOURCE_SHA" ]] || { echo "PR head changed; leaving Draft"; exit 0; }
