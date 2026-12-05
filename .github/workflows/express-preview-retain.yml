@@ -1,0 +1,298 @@
+name: OTA Express preview retain
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact SHA of the authorized Eleanor draft PR
+        required: true
+        type: string
+      source_pr:
+        description: Authorized Eleanor draft PR number
+        required: true
+        type: number
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+concurrency:
+  group: ota-express-preview-retain
+  cancel-in-progress: false
+jobs:
+  retain:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: eleanor-ota
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      SOURCE_PR: ${{ inputs.source_pr }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Validate immutable preview request
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$SOURCE_PR" =~ ^[1-9][0-9]*$ ]]
+      - name: Prove draft retention before any build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="express-retention-probe-${GITHUB_RUN_ID}"
+          cleanup() { gh release delete "$tag" --yes --cleanup-tag >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          tmp="$(mktemp -d)"
+          printf 'restricted-retention-probe\n' > "$tmp/probe.txt"
+          gh release create "$tag" "$tmp/probe.txt" --draft --title "retention probe" --notes "Not an APK. Deleted before build."
+          draft="$(gh release view "$tag" --json isDraft --jq .isDraft)"
+          [[ "$draft" == "true" ]]
+          python3 - "$tag" <<'PY'
+          import sys, urllib.request
+          tag=sys.argv[1]
+          repo="KozeiroKodak/Eleanor-ota"
+          urls=[
+            f"https://api.github.com/repos/{repo}/releases/tags/{tag}",
+            f"https://github.com/{repo}/releases/download/{tag}/probe.txt",
+          ]
+          for url in urls:
+            try:
+              urllib.request.urlopen(url, timeout=30)
+            except Exception as exc:
+              code=getattr(exc, "code", 0)
+              if code in (401, 403, 404):
+                continue
+              raise SystemExit(f"retention probe not restricted: {url} {code}")
+            raise SystemExit(f"retention probe publicly reachable: {url}")
+          print("draft retention restricted")
+          PY
+          cleanup
+          trap - EXIT
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: KozeiroKodak/Eleanor
+          ref: ${{ inputs.source_sha }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify exact source without publishing
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -v
+          python3 scripts/express_plan.py --source source --sha "$SOURCE_SHA" --channel preview --output build/express-plan.json
+          python3 scripts/express_gate.py "$SOURCE_SHA" "$SOURCE_PR" --require-android
+          python3 - <<'PY'
+          import json, os
+          plan=json.load(open("build/express-plan.json"))
+          assert plan["publish"] is False and plan["dry_run"] is True
+          assert plan["channel"]=="preview" and plan["apk_required"] is True and plan["requires_signing"] is True
+          assert plan["source_sha"]==os.environ["SOURCE_SHA"]
+          assert plan["version_name"]=="0.1.34-alpha" and plan["version_code"]==36 and plan["modules_revision"]==22
+          PY
+          git diff --exit-code -- manifest.json publication-state.json channels
+      - name: Reuse the single retained draft
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="express-preview-${SOURCE_SHA}"
+          if gh release view "$tag" --json isDraft,assets,body > /tmp/retained.json 2>/tmp/retained-error; then
+            python3 - <<'PY'
+            import json, os
+            r=json.load(open("/tmp/retained.json"))
+            assert r["isDraft"] is True, "retained preview is public"
+            names=[a["name"] for a in r["assets"]]
+            assert names.count("eleanor.apk")==1, names
+            assert "Source: "+os.environ["SOURCE_SHA"]+"." in r["body"]
+            PY
+            echo "existing=true" >> "$GITHUB_OUTPUT"
+          else
+            grep -qi 'release not found' /tmp/retained-error || { cat /tmp/retained-error; exit 1; }
+            echo "existing=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Set up Deno for pre-sign checks
+        if: steps.reuse.outputs.existing != 'true' && hashFiles('source/supabase/functions/gemini-chat/multi_research_test.ts') != ''
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.x
+      - name: Pre-sign research regression without credentials
+        if: steps.reuse.outputs.existing != 'true' && hashFiles('source/supabase/functions/gemini-chat/multi_research_test.ts') != ''
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -v
+          python3 scripts/validate-modules.py modules/content.json
+          deno check supabase/functions/gemini-chat/index.ts
+          deno test supabase/functions/gemini-chat/*_test.ts
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        if: steps.reuse.outputs.existing != 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
+        if: steps.reuse.outputs.existing != 'true'
+        with:
+          gradle-version: '8.7'
+      - name: Install Android packages
+        if: steps.reuse.outputs.existing != 'true'
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdk"
+          "$sdk" 'platforms;android-34' 'build-tools;35.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+      - name: Fetch pinned native sources
+        if: steps.reuse.outputs.existing != 'true'
+        run: bash source/scripts/fetch-llama.sh
+      - name: Restore compiler objects
+        if: steps.reuse.outputs.existing != 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ccache
+          key: eleanor-ccache-v1-${{ runner.os }}-ndk28-${{ inputs.source_sha }}
+          restore-keys: |
+            eleanor-ccache-v1-${{ runner.os }}-ndk28-
+      - name: Configure compiler cache
+        if: steps.reuse.outputs.existing != 'true'
+        run: |
+          set -euo pipefail
+          echo "ELEANOR_SMOKE_MODELS=$RUNNER_TEMP/eleanor-models" >> "$GITHUB_ENV"
+          if ! command -v ccache >/dev/null; then (sudo apt-get update -qq && sudo apt-get install -y -qq ccache) || true; fi
+          if command -v ccache >/dev/null && ccache --set-config=max_size=1500M && ccache --set-config=compiler_check=content && ccache -z; then
+            echo 'ELEANOR_CCACHE=1' >> "$GITHUB_ENV"
+          else
+            echo '::warning::Compiler cache unavailable; building normally'
+          fi
+      - name: Restore verified model downloads
+        if: steps.reuse.outputs.existing != 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/eleanor-models
+          key: eleanor-smoke-models-v1-${{ hashFiles('source/brain/models.json') }}
+      - name: Validate native inference once
+        if: steps.reuse.outputs.existing != 'true'
+        working-directory: source
+        run: |
+          set -euo pipefail
+          launcher=()
+          if [[ "${ELEANOR_CCACHE:-}" == 1 ]]; then launcher=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache); fi
+          cmake -S brain/native -B /tmp/eleanor-build -DLLAMA_SOURCE_DIR="$PWD/vendor/llama.cpp" -DCMAKE_BUILD_TYPE=Release "${launcher[@]}"
+          cmake --build /tmp/eleanor-build -j 4 --target eleanor_smoke
+          mkdir -p "$ELEANOR_SMOKE_MODELS"
+          gemma="$ELEANOR_SMOKE_MODELS/gemma-q4.gguf"
+          expected=c866c9f113f2e9aa2225c5997ede437392b8fa844ba5db9e4c77e315ffe20800
+          if ! [[ -f "$gemma" ]] || ! echo "$expected  $gemma" | sha256sum -c -; then
+            curl --fail --location --retry 3 'https://huggingface.co/bartowski/google_gemma-3-270m-it-GGUF/resolve/main/google_gemma-3-270m-it-Q4_K_M.gguf' -o "$gemma.part"
+            echo "$expected  $gemma.part" | sha256sum -c -
+            mv "$gemma.part" "$gemma"
+          fi
+          /tmp/eleanor-build/eleanor_smoke "$gemma"
+          if [[ -f scripts/smoke-qwen.sh ]]; then
+            bash scripts/smoke-qwen.sh /tmp/eleanor-build/eleanor_smoke
+          fi
+      - name: Test lint and build unsigned APK once
+        if: steps.reuse.outputs.existing != 'true'
+        working-directory: source/android
+        run: gradle --no-daemon --build-cache :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
+      - name: Recheck frozen source before signing
+        if: steps.reuse.outputs.existing != 'true'
+        run: |
+          set -euo pipefail
+          [[ "$(git -C source rev-parse HEAD)" == "$SOURCE_SHA" ]]
+      - name: Sign with persistent release key
+        if: steps.reuse.outputs.existing != 'true'
+        env:
+          SIGNING_KEY_B64: ${{ secrets.ELEANOR_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ELEANOR_KEYSTORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.ELEANOR_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ vars.ELEANOR_KEY_ALIAS }}
+          APK_CERT_SHA256: ${{ vars.APK_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          : "${SIGNING_KEY_B64:?Configure ELEANOR_KEYSTORE_B64}"
+          : "${KS_PASS:?Configure ELEANOR_KEYSTORE_PASSWORD}"
+          : "${KEY_PASS:?Configure ELEANOR_KEY_PASSWORD}"
+          : "${KEY_ALIAS:?Configure ELEANOR_KEY_ALIAS}"
+          : "${APK_CERT_SHA256:?Configure APK_CERT_SHA256}"
+          umask 077
+          ks="$(mktemp)"
+          trap 'rm -f "$ks"' EXIT
+          printf '%s' "$SIGNING_KEY_B64" | base64 -d > "$ks"
+          actual="$(keytool -exportcert -keystore "$ks" -alias "$KEY_ALIAS" -storepass:env KS_PASS | openssl dgst -sha256 -r | cut -d' ' -f1)"
+          [[ "$actual" == "${APK_CERT_SHA256,,}" ]] || { echo "Keystore certificate mismatch"; exit 1; }
+          echo "Keystore certificate verified"
+          mkdir -p dist
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/zipalign" -P 16 -f 4 source/android/app/build/outputs/apk/release/app-release-unsigned.apk dist/aligned.apk
+          "$bt/apksigner" sign --v4-signing-enabled false --ks "$ks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KS_PASS --key-pass env:KEY_PASS --out dist/eleanor.apk dist/aligned.apk
+          rm -f dist/aligned.apk
+          "$bt/zipalign" -c -P 16 4 dist/eleanor.apk
+          python3 source/scripts/verify-apk.py dist/eleanor.apk
+          "$bt/apksigner" verify --verbose --print-certs dist/eleanor.apk
+          version="$("$bt/aapt" dump badging dist/eleanor.apk | sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p")"
+          code="$("$bt/aapt" dump badging dist/eleanor.apk | sed -n "s/^package:.*versionCode='\([^']*\)'.*/\1/p")"
+          [[ "$version" == "0.1.34-alpha" && "$code" == "36" ]]
+          python3 - "$actual" <<'PY'
+          import hashlib, json, os, sys
+          apk=open("dist/eleanor.apk","rb").read()
+          meta={"schema":1,"channel":"preview","publish":False,"source_sha":os.environ["SOURCE_SHA"],"version_name":"0.1.34-alpha","version_code":36,"modules_revision":22,"sha256":hashlib.sha256(apk).hexdigest(),"size_bytes":len(apk),"certificate_sha256":sys.argv[1].lower()}
+          open("dist/preview-identity.json","w").write(json.dumps(meta,sort_keys=True)+"\n")
+          print(meta["sha256"])
+          PY
+      - name: Retain signed APK as a restricted draft
+        if: steps.reuse.outputs.existing != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="express-preview-${SOURCE_SHA}"
+          gh release create "$tag" dist/eleanor.apk dist/preview-identity.json --draft --title "Eleanor preview retain ${SOURCE_SHA:0:12}" --notes "Source: ${SOURCE_SHA}. channel=preview publish=false version=0.1.34-alpha versionCode=36 revision=22. Not a public OTA release."
+          draft="$(gh release view "$tag" --json isDraft --jq .isDraft)"
+          if [[ "$draft" != "true" ]]; then
+            gh release delete "$tag" --yes --cleanup-tag
+            echo "refusing a preview that is not a draft"
+            exit 1
+          fi
+          if ! python3 - "$tag" <<'PY'
+          import sys, urllib.request
+          tag=sys.argv[1]
+          repo="KozeiroKodak/Eleanor-ota"
+          urls=[
+            f"https://api.github.com/repos/{repo}/releases/tags/{tag}",
+            f"https://github.com/{repo}/releases/download/{tag}/eleanor.apk",
+            f"https://github.com/{repo}/releases/download/{tag}/preview-identity.json",
+          ]
+          for url in urls:
+            try:
+              urllib.request.urlopen(url, timeout=30)
+            except Exception as exc:
+              code=getattr(exc, "code", 0)
+              if code in (401, 403, 404):
+                continue
+              raise SystemExit(f"signed preview not restricted: {url} {code}")
+            raise SystemExit(f"signed preview publicly reachable: {url}")
+          print("signed preview retained as draft")
+          PY
+          then
+            gh release delete "$tag" --yes --cleanup-tag
+            exit 1
+          fi
+          git diff --exit-code -- manifest.json publication-state.json channels
+      - name: Confirm retained draft stays restricted
+        if: steps.reuse.outputs.existing == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="express-preview-${SOURCE_SHA}"
+          draft="$(gh release view "$tag" --json isDraft --jq .isDraft)"
+          [[ "$draft" == "true" ]]
+          git diff --exit-code -- manifest.json publication-state.json channels
