@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "action": "retain-preview",
+  "channel": "preview",
+  "publish": false,
+  "source_sha": "1c09bde97cb5af35ebf9ba5155500e0aee3349fa",
+  "source_pr": 32,
+  "version_name": "0.1.34-alpha",
+  "version_code": 36,
+  "modules_revision": 22
+}

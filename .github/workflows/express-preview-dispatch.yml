@@ -1,0 +1,60 @@
+name: OTA Express preview dispatch
+
+# Contents and workflows are writable. This installation has no Actions
+# dispatch tool, so a reviewed push of the request file on main is the
+# only trigger. It never signs and never publishes.
+on:
+  push:
+    branches: [main]
+    paths:
+      - ops/preview-retain-request.json
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: ota-express-preview-dispatch
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    if: github.repository == 'KozeiroKodak/Eleanor-ota' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Dispatch restricted preview retain
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib, re
+          req = json.loads(pathlib.Path("ops/preview-retain-request.json").read_text())
+          if req.get("schema") != 1:
+              raise SystemExit("schema")
+          if req.get("action") != "retain-preview":
+              raise SystemExit("action")
+          if req.get("channel") != "preview":
+              raise SystemExit("channel")
+          if req.get("publish") is not False:
+              raise SystemExit("publish")
+          sha = req.get("source_sha")
+          pr = req.get("source_pr")
+          if not isinstance(sha, str) or re.fullmatch(r"[a-f0-9]{40}", sha) is None:
+              raise SystemExit("sha")
+          if type(pr) is not int or pr < 1:
+              raise SystemExit("pr")
+          pathlib.Path("/tmp/retain-dispatch.env").write_text(
+              f"SOURCE_SHA={sha}\nSOURCE_PR={pr}\n"
+          )
+          print("preview retain request accepted")
+          PY
+          set -a
+          . /tmp/retain-dispatch.env
+          set +a
+          gh workflow run "OTA Express preview retain" --ref main \
+            -f "source_sha=${SOURCE_SHA}" -f "source_pr=${SOURCE_PR}"
