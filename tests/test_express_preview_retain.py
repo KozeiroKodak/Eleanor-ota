@@ -26,6 +26,11 @@ class PreviewRetainTests(unittest.TestCase):
         self.assertIn("0.1.34-alpha", text)
         self.assertIn('plan["version_code"]==36', text)
         self.assertIn('plan["modules_revision"]==22', text)
+        self.assertIn('releases/tags/', text)
+        self.assertIn('[[ "$code" == "404" ]]', text)
+        self.assertIn('echo "existing=false"', text)
+        self.assertNotIn("release not found", text)
+        self.assertIn('r["draft"] is True', text)
 
 
 if __name__ == "__main__":
