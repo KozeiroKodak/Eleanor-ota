@@ -7,7 +7,8 @@ class SourceGateTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.bin=pathlib.Path(self.tmp.name)
         self.env=dict(os.environ,PATH=str(self.bin)+os.pathsep+os.environ["PATH"],GH_TOKEN="fake-token")
-        self.mock("git",'printf "%s\\trefs/heads/main\\n" "'+SHA+'"')
+        self.env["MAIN_SHA"]=SHA
+        self.mock("git",'printf "%s\\trefs/heads/main\\n" "${MAIN_SHA}"')
         self.mock("curl",'''out=""; auth=0; url=""
 while [ "$#" -gt 0 ]; do
  case "$1" in
@@ -18,8 +19,9 @@ while [ "$#" -gt 0 ]; do
  esac
 done
 if [ "${FAIL_ALL:-0}" = 1 ] || { [ "${FAIL_AUTH:-0}" = 1 ] && [ "$auth" = 1 ]; }; then exit 22; fi
-case "$url" in */jobs?*) printf '%s' "$JOBS_BODY" > "$out";; *head_sha=*) printf '%s' "${FILTERED_BODY:-$MOCK_BODY}" > "$out";; *) printf '%s' "$MOCK_BODY" > "$out";; esac'''.replace("\\$","$"))
+case "$url" in */jobs?*) printf '%s' "$JOBS_BODY" > "$out";; *head_sha=*) printf '%s' "${FILTERED_BODY:-$MOCK_BODY}" > "$out";; */compare/*) printf '%s' "$COMPARE_BODY" > "$out";; *) printf '%s' "$MOCK_BODY" > "$out";; esac'''.replace("\\$","$"))
         import json
+        self.env["COMPARE_BODY"]=json.dumps({"status":"identical","files":[]})
         self.env["JOBS_BODY"]=json.dumps({"jobs":[{"name":"compare","status":"completed","conclusion":"success","steps":[{"name":"Verify model bytes and compare policies","conclusion":"success"}]}]})
         self.env["MOCK_BODY"]=json.dumps({"workflow_runs":[
             {"name":"Update","head_sha":SHA,"event":"push","head_branch":"main","conclusion":"success","status":"completed","path":".github/workflows/update.yml","id":123,"run_number":1,"run_attempt":1},
@@ -32,6 +34,18 @@ case "$url" in */jobs?*) printf '%s' "$JOBS_BODY" > "$out";; *head_sha=*) printf
     def test_head_and_mismatch(self):
         self.assertEqual(self.run_gate("head").stdout.strip(),SHA)
         self.assertNotEqual(self.run_gate("verify","b"*40).returncode,0)
+    def test_documentation_only_advance_keeps_runtime_source_frozen(self):
+        import json
+        self.env["MAIN_SHA"]="b"*40
+        self.env["COMPARE_BODY"]=json.dumps({"status":"ahead","files":[{"filename":"docs/PROJECT_STATUS.txt"}]})
+        self.assertEqual(self.run_gate("verify",SHA).returncode,0)
+
+    def test_runtime_advance_still_blocks_frozen_source(self):
+        import json
+        self.env["MAIN_SHA"]="b"*40
+        self.env["COMPARE_BODY"]=json.dumps({"status":"ahead","files":[{"filename":"docs/PROJECT_STATUS.txt"},{"filename":"android/app/build.gradle"}]})
+        self.assertNotEqual(self.run_gate("verify",SHA).returncode,0)
+
     def test_authenticated(self):
         self.assertEqual(self.run_gate("ci",SHA).stdout.strip(),"success")
     def test_public_fallback(self):
