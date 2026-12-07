@@ -14,7 +14,22 @@ case "${1:-}" in
   verify)
     [[ "$2" =~ ^[a-f0-9]{40}$ ]]
     actual="$(head_sha)"
-    [[ "$actual" == "$2" ]] || { echo "Source main changed: expected $2, actual $actual" >&2; exit 1; }
+    if [[ "$actual" != "$2" ]]; then
+      tmp="$(mktemp)"
+      trap 'rm -f "$tmp"' EXIT
+      url="https://api.github.com/repos/KozeiroKodak/Eleanor/compare/$2...$actual"
+      args=(--fail --silent --show-error --connect-timeout 10 --max-time 30 --retry 2 --retry-delay 2 --header 'Accept: application/vnd.github+json' --header 'X-GitHub-Api-Version: 2022-11-28' --output "$tmp")
+      if [[ -n "${GH_TOKEN:-}" ]]; then args+=(--header "Authorization: Bearer $GH_TOKEN"); fi
+      curl "${args[@]}" "$url" || { echo "Cannot compare source main; refusing publication" >&2; exit 1; }
+      python3 - "$tmp" <<'PY' || { echo "Source main changed outside documentation: expected $2, actual $actual" >&2; exit 1; }
+import json,sys
+data=json.load(open(sys.argv[1]))
+files=data.get("files",[])
+assert data.get("status") in ("ahead","identical")
+assert files and all(f.get("filename")=="docs/PROJECT_STATUS.txt" for f in files)
+PY
+      echo "Source main advanced only in docs/PROJECT_STATUS.txt; runtime source remains frozen at $2" >&2
+    fi
     ;;
   ci)
     sha="$2"

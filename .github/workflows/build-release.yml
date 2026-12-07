@@ -76,9 +76,9 @@ jobs:
           set -euo pipefail
           [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
           if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-            actual="$(bash scripts/source-gate.sh head)"
-            if [[ "$actual" != "$SOURCE_SHA" ]]; then
-              echo "::notice::Stale release request $SOURCE_SHA; main is $actual. A new explicit request is required."
+            if ! bash scripts/source-gate.sh verify "$SOURCE_SHA"; then
+              actual="$(bash scripts/source-gate.sh head)"
+              echo "::notice::Stale release request $SOURCE_SHA; runtime-relevant main advanced to $actual. A new explicit request is required."
               echo 'DEFER_RELEASE=1' >> "$GITHUB_ENV"
               exit 0
             fi
