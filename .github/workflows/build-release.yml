@@ -1,5 +1,8 @@
 name: Build signed OTA
 on:
+  workflow_run:
+    workflows: ['Auto release request']
+    types: [completed]
   push:
     branches: [main]
     paths: [release-request.json]
@@ -21,7 +24,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     environment: eleanor-ota
     timeout-minutes: 45
@@ -36,7 +39,7 @@ jobs:
         run: |
           set -euo pipefail
           sha="$SOURCE_SHA"
-          if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == push ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == workflow_run ]]; then
             mapfile -t request < <(python3 - <<'PY'
           import json,re
           r=json.load(open('release-request.json'))
