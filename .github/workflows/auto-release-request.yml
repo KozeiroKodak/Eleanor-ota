@@ -30,9 +30,32 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sha="$(bash scripts/source-gate.sh head)"
+          head="$(bash scripts/source-gate.sh head)"
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+          sha="$head"
+          # Documentation-only commits must not force a new runtime CI cycle.
+          # Walk back until the newest commit whose exact push CI is successful;
+          # every skipped commit must change only docs/PROJECT_STATUS.txt.
+          for _ in $(seq 1 20); do
+            result="$(bash scripts/source-gate.sh ci "$sha")"
+            [[ "$result" == success ]] && break
+            parent="$(git ls-remote https://github.com/KozeiroKodak/Eleanor.git "$sha^{}" 2>/dev/null | awk 'NR==1{print $1}')" || true
+            if [[ -z "$parent" ]]; then
+              tmp="$(mktemp -d)"
+              git clone --quiet --filter=blob:none https://github.com/KozeiroKodak/Eleanor.git "$tmp/source"
+              git -C "$tmp/source" fetch --quiet origin "$sha"
+              parent="$(git -C "$tmp/source" rev-parse "$sha^")"
+              changed="$(git -C "$tmp/source" diff --name-only "$parent" "$sha")"
+              rm -rf "$tmp"
+              [[ "$changed" == "docs/PROJECT_STATUS.txt" ]] || break
+              sha="$parent"
+            else
+              break
+            fi
+          done
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
       - name: Skip already published source
         id: published
         shell: bash
