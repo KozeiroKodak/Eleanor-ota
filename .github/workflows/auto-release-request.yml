@@ -1,0 +1,110 @@
+name: Auto release request
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: eleanor-auto-release-request
+  cancel-in-progress: true
+
+jobs:
+  request:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+      - name: Resolve current Eleanor main
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha="$(bash scripts/source-gate.sh head)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Skip already published source
+        id: published
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          current="$(python3 -c 'import json; print(json.load(open("publication-state.json"))["source_sha"])')"
+          if [[ "$current" == "$SOURCE_SHA" ]]; then
+            echo 'done=true' >> "$GITHUB_OUTPUT"
+            echo "Source already published: $SOURCE_SHA"
+          else
+            echo 'done=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Require exact successful source CI
+        id: ci
+        if: steps.published.outputs.done != 'true'
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          result="$(bash scripts/source-gate.sh ci "$SOURCE_SHA")"
+          echo "Source CI: $result"
+          if [[ "$result" == success ]]; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'ready=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Read source version
+        id: version
+        if: steps.ci.outputs.ready == 'true'
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/KozeiroKodak/Eleanor.git "$tmp/source"
+          git -C "$tmp/source" fetch --quiet --depth 1 origin "$SOURCE_SHA"
+          git -C "$tmp/source" checkout --quiet --detach "$SOURCE_SHA"
+          version="$(sed -n "s/^[[:space:]]*versionName[[:space:]]*['\"]\([^'\"]*\)['\"].*/\1/p" "$tmp/source/android/app/build.gradle" | head -n1)"
+          code="$(sed -n 's/^[[:space:]]*versionCode[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$tmp/source/android/app/build.gradle" | head -n1)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9][A-Za-z0-9.-]*)?$ ]]
+          [[ "$code" =~ ^[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+      - name: Create release request
+        if: steps.ci.outputs.ready == 'true'
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os
+          path='release-request.json'
+          wanted={'source_sha':os.environ['SOURCE_SHA'],'version':os.environ['VERSION'],'attempt':1}
+          try:
+              current=json.load(open(path))
+          except Exception:
+              current=None
+          if current==wanted:
+              print('Release request already current')
+              raise SystemExit(0)
+          open(path,'w').write(json.dumps(wanted,indent=2)+'\n')
+          PY
+          git diff --quiet -- release-request.json && exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add release-request.json
+          git commit -m "ota: auto-request ${VERSION} from ${SOURCE_SHA:0:12}"
+          git push origin HEAD:main
+          echo "Automatic release request created for $VERSION / $SOURCE_SHA"
