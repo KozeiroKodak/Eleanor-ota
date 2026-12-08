@@ -22,7 +22,7 @@ if [ "${FAIL_ALL:-0}" = 1 ] || { [ "${FAIL_AUTH:-0}" = 1 ] && [ "$auth" = 1 ]; }
 case "$url" in */jobs?*) printf '%s' "$JOBS_BODY" > "$out";; *head_sha=*) printf '%s' "${FILTERED_BODY:-$MOCK_BODY}" > "$out";; */compare/*) printf '%s' "$COMPARE_BODY" > "$out";; *) printf '%s' "$MOCK_BODY" > "$out";; esac'''.replace("\\$","$"))
         import json
         self.env["COMPARE_BODY"]=json.dumps({"status":"identical","files":[]})
-        self.env["JOBS_BODY"]=json.dumps({"jobs":[{"name":"compare","status":"completed","conclusion":"success","steps":[{"name":"Verify model bytes and compare policies","conclusion":"success"}]}]})
+        self.env["JOBS_BODY"]=json.dumps({"jobs":[{"name":"compare","status":"completed","conclusion":"success","steps":[{"name":"Verify model bytes and compare policies","status":"completed","conclusion":"success"}]}]})
         self.env["MOCK_BODY"]=json.dumps({"workflow_runs":[
             {"name":"Update","head_sha":SHA,"event":"push","head_branch":"main","conclusion":"success","status":"completed","path":".github/workflows/update.yml","id":123,"run_number":1,"run_attempt":1},
             {"name":"Brain evaluation (no APK)","head_sha":SHA,"event":"push","head_branch":"main","conclusion":"success","status":"completed","path":".github/workflows/brain-eval.yml","id":124,"run_number":1,"run_attempt":1}
@@ -116,4 +116,17 @@ case "$url" in */jobs?*) printf '%s' "$JOBS_BODY" > "$out";; *head_sha=*) printf
     def test_brain_comparison_missing_actual_inference_blocks(self):
         import json
         self.env["JOBS_BODY"]=json.dumps({"jobs":[{"name":"compare","status":"completed","conclusion":"success","steps":[]}]})
+        self.assertEqual(self.run_gate("ci",SHA).stdout.strip(),"failure")
+
+    def test_inconsistent_step_status_is_pending(self):
+        import json
+        data=json.loads(self.env["JOBS_BODY"])
+        data["jobs"][0]["steps"][0].update(status="in_progress",conclusion=None)
+        self.env["JOBS_BODY"]=json.dumps(data)
+        self.assertEqual(self.run_gate("ci",SHA).stdout.strip(),"pending")
+    def test_completed_failed_inference_blocks(self):
+        import json
+        data=json.loads(self.env["JOBS_BODY"])
+        data["jobs"][0]["steps"][0]["conclusion"]="failure"
+        self.env["JOBS_BODY"]=json.dumps(data)
         self.assertEqual(self.run_gate("ci",SHA).stdout.strip(),"failure")
