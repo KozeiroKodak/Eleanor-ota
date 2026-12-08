@@ -89,7 +89,10 @@ if len(matches)!=1 or matches[0]["status"]!="completed":print("pending")
 elif matches[0]["conclusion"]!="success":print("failure")
 else:
     steps=matches[0].get("steps",[])
-    print("success" if any(s["name"]=="Verify model bytes and compare policies" and s["conclusion"]=="success" for s in steps) else "failure")
+    required=[s for s in steps if s["name"]=="Verify model bytes and compare policies"]
+    if len(required)!=1: print("failure")
+    elif required[0]["status"]!="completed": print("pending")
+    else: print("success" if required[0]["conclusion"]=="success" else "failure")
 PY
 )"
     fi
