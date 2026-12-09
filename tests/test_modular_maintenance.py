@@ -22,6 +22,16 @@ class ModularMaintenanceTests(unittest.TestCase):
         candidate["modules"]["brain"]["version"] -= 1
         with self.assertRaises(ValueError):
             modular_publish.assert_maintenance(candidate, previous)
+    def test_plain_gemma_maintenance(self):
+        _, previous = modular_publish.load()
+        candidate = copy.deepcopy(previous)
+        candidate["revision"] += 1
+        candidate["modules"]["brain"]["version"] += 1
+        candidate["modules"]["brain"]["plain_gemma"] = 1 - previous["modules"]["brain"]["plain_gemma"]
+        self.assertEqual(modular_publish.assert_maintenance(candidate, previous), "pending")
+        candidate["modules"]["brain"]["plain_gemma"] = 2
+        with self.assertRaises(ValueError):
+            modular_publish.assert_maintenance(candidate, previous)
     def test_rollback_is_forward_revision(self):
         _, previous = modular_publish.load()
         candidate = copy.deepcopy(previous)

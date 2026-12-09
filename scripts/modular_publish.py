@@ -37,12 +37,14 @@ def assert_maintenance(content, previous):
         if added != {"question": QUESTION, "answer": ANSWER}:
             raise ValueError("unexpected knowledge entry")
     elif changed and changed <= {"brain", "integrations"}:
-        allowed = {"brain": {"prompt"}, "integrations": {"auxiliary_prompt", "live_phrases"}}
+        allowed = {"brain": {"prompt", "plain_gemma"}, "integrations": {"auxiliary_prompt", "live_phrases"}}
         for name in changed:
             a, b = prior[name], current[name]
             if set(a) != set(b) or b["version"] != a["version"] + 1:
                 raise ValueError("invalid maintenance version or keys: " + name)
             fields = {key for key in a if a[key] != b[key]} - {"version"}
+            if name == "brain" and "plain_gemma" in fields and (type(b["plain_gemma"]) is not int or b["plain_gemma"] not in (0, 1)):
+                raise ValueError("invalid plain_gemma flag")
             if not fields or not fields <= allowed[name]:
                 raise ValueError("unexpected maintenance fields: " + name)
     else:
