@@ -6,11 +6,23 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  pull-requests: read
 jobs:
   validate:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: PIM integrity and PR overlap
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PIM_PR: ${{ github.event.pull_request.number || '' }}
+          PIM_BASE: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+        run: |
+          base="$PIM_BASE"
+          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then base="$(git rev-parse HEAD^)"; fi
+          python3 scripts/pim.py "$base" HEAD
       - run: python3 scripts/manifest.py manifest.json
       - run: python3 -m unittest discover -s tests -v
