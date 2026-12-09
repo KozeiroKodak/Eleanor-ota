@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "revision": 25,
+  "revision": 26,
   "min_core": 42,
   "modules": {
     "brain": {
@@ -103,7 +103,7 @@
       ]
     },
     "ui": {
-      "version": 7,
+      "version": 8,
       "order": {
         "home": [
           "title",
@@ -176,19 +176,19 @@
         "run": "Executar inferência",
         "learnings": "Aprendizados"
       },
-      "padding_dp": 16,
-      "section_sp": 19,
+      "padding_dp": 20,
+      "section_sp": 20,
       "robot_controls_pct": 70,
       "theme": {
-        "background": "#101113",
-        "surface": "#202226",
+        "background": "#191a1a",
+        "surface": "#242626",
         "text": "#F2F2F2",
-        "muted": "#BDBDBD",
-        "accent": "#DDDDDD",
+        "muted": "#B3B3B3",
+        "accent": "#20808d",
         "button_text": "#FFFFFF",
-        "radius_dp": 16,
+        "radius_dp": 20,
         "button_height_dp": 56,
-        "gap_dp": 10
+        "gap_dp": 12
       },
       "groups": [
         {
