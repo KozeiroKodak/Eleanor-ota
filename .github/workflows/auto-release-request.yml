@@ -104,8 +104,33 @@ jobs:
           [[ "$code" =~ ^[0-9]+$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "code=$code" >> "$GITHUB_OUTPUT"
-      - name: Create release request
+      - name: Require monotonic release identity
+        id: monotonic
         if: steps.ci.outputs.ready == 'true'
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          VERSION: ${{ steps.version.outputs.version }}
+          CODE: ${{ steps.version.outputs.code }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os
+          m=json.load(open('manifest.json'))['latest']
+          code=int(os.environ['CODE'])
+          published=int(m['version_code'])
+          if os.environ['SOURCE_SHA'] != m['source_sha'] and code <= published:
+              raise SystemExit(
+                  f"Runtime source changed but versionCode is not monotonic: "
+                  f"source={os.environ['SOURCE_SHA'][:12]} code={code}, published={published}. "
+                  "Bump versionCode/versionName before OTA request."
+              )
+          if code == published and os.environ['VERSION'] != m['version_name']:
+              raise SystemExit("versionName changed without versionCode increment")
+          PY
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - name: Create release request
+        if: steps.monotonic.outputs.ready == 'true'
         shell: bash
         env:
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
