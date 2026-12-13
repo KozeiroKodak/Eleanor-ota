@@ -60,6 +60,37 @@ jobs:
           if [[ -f publication-state.json ]] && python3 -c 'import json,sys; sys.exit(json.load(open("publication-state.json"))["source_sha"] != sys.argv[1])' "$sha"; then
             echo "ALREADY_PUBLISHED=1" >> "$GITHUB_ENV"
           fi
+      - name: Validate monotonic release identity
+        if: env.ALREADY_PUBLISHED != '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/KozeiroKodak/Eleanor.git "$tmp/source"
+          git -C "$tmp/source" fetch --quiet --depth 1 origin "$SOURCE_SHA"
+          git -C "$tmp/source" checkout --quiet --detach "$SOURCE_SHA"
+          source_version="$(sed -n "s/^[[:space:]]*versionName[[:space:]]*['\"]\([^'\"]*\)['\"].*/\1/p" "$tmp/source/android/app/build.gradle" | head -n1)"
+          source_code="$(sed -n 's/^[[:space:]]*versionCode[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$tmp/source/android/app/build.gradle" | head -n1)"
+          SOURCE_VERSION="$source_version" SOURCE_CODE="$source_code" python3 - <<'PY'
+          import json, os
+          manifest=json.load(open('manifest.json'))['latest']
+          source=os.environ['SOURCE_SHA']
+          version=os.environ['SOURCE_VERSION']
+          code=int(os.environ['SOURCE_CODE'])
+          requested=os.environ.get('REQUEST_VERSION','')
+          if requested and requested != version:
+              raise SystemExit(f"release-request version {requested} does not match source version {version}")
+          published_code=int(manifest['version_code'])
+          if source != manifest['source_sha'] and code <= published_code:
+              raise SystemExit(
+                  f"Non-monotonic release rejected: source={source[:12]} versionCode={code}, "
+                  f"published={published_code}. Bump source version before publication."
+              )
+          if code == published_code and version != manifest['version_name']:
+              raise SystemExit("versionName changed without versionCode increment")
+          PY
+
       - name: Check signing configuration before expensive build
         if: env.ALREADY_PUBLISHED != '1'
         env:
